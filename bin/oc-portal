@@ -23,9 +23,6 @@ from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
 VERSION = "0.1.0"
 
-USAGE = """uso: oc-portal <comando> [--json]
-comandos: list, pair, sessions, projects, browse, use, status, off"""
-
 LIST_CONNECT_TIMEOUT = 2
 LIST_TOTAL_TIMEOUT = 4
 _PAIR_USAGE = "uso: oc-portal pair <alias> [--url <url>]"
@@ -42,6 +39,32 @@ _STATUS_USAGE = "uso: oc-portal status [--json]"
 _OFF_USAGE = "uso: oc-portal off [--json]"
 _SESSIONS_DEFAULT_LIMIT = 20
 _SESSIONS_MAX_LIMIT = 100
+USAGE = "\n".join(
+    (
+        "uso: oc-portal <comando> [flags] [argumentos]",
+        "",
+        "comandos:",
+        *(
+            f"  {usage}"
+            for usage in (
+                _LIST_USAGE,
+                _PAIR_USAGE,
+                _SESSIONS_USAGE,
+                _PROJECTS_USAGE,
+                _BROWSE_USAGE,
+                _USE_USAGE,
+                _STATUS_USAGE,
+                _OFF_USAGE,
+            )
+        ),
+        "",
+        "flags globais:",
+        "  --json     imprime um único documento JSON no stdout",
+        "  --help     mostra esta ajuda",
+        "  --version  mostra a versão",
+        "  --         encerra as flags; o restante vira argumento literal",
+    )
+)
 
 _ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SESSION_ID_RE = re.compile(r"^ses[A-Za-z0-9_-]+$")
@@ -1671,7 +1694,7 @@ def _parse_pair_args(args):
             if index >= len(args) or url is not None:
                 raise PortalError("invalid_usage", _PAIR_USAGE)
             url = args[index]
-        elif arg.startswith("-"):
+        elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:
             alias = arg
@@ -1711,7 +1734,7 @@ def _parse_sessions_args(args):
                 raise PortalError(
                     "invalid_usage", "limit deve ser um inteiro."
                 ) from None
-        elif arg.startswith("-"):
+        elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:
             alias = arg
@@ -1730,14 +1753,14 @@ def _cmd_sessions(args, json_mode):
 
 
 def _cmd_projects(args, json_mode):
-    if len(args) != 1 or args[0].startswith("-"):
+    if len(args) != 1 or _is_flag(args[0]):
         raise PortalError("invalid_usage", _PROJECTS_USAGE)
     _print_projects(projects_for(args[0]), json_mode)
     return 0
 
 
 def _cmd_browse(args, json_mode):
-    if not args or len(args) > 2 or args[0].startswith("-"):
+    if not args or len(args) > 2 or _is_flag(args[0]):
         raise PortalError("invalid_usage", _BROWSE_USAGE)
     path = args[1] if len(args) == 2 else None
     _print_browse(browse(args[0], path), json_mode)
@@ -1777,7 +1800,7 @@ def _parse_use_args(args):
             if retry:
                 raise PortalError("invalid_usage", _USE_USAGE)
             retry = True
-        elif arg.startswith("-"):
+        elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:
             alias = arg
@@ -1856,20 +1879,44 @@ def _report_error(error, json_mode):
     return _EXIT_CODES.get(error.kind, 4)
 
 
+class _Literal(str):
+    """Argumento vindo após `--`; só `_is_flag` interpreta a marca."""
+
+
+def _split_literal_args(raw):
+    """Separa os tokens de opção dos argumentos literais após `--`."""
+    if "--" not in raw:
+        return raw, []
+    index = raw.index("--")
+    return raw[:index], [_Literal(token) for token in raw[index + 1 :]]
+
+
+def _is_flag(arg):
+    return not isinstance(arg, _Literal) and arg.startswith("-")
+
+
 def main(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
+    raw, literal = _split_literal_args(raw)
     json_mode = False
+    help_requested = False
     args = []
     for arg in raw:
         if arg == "--json":
             json_mode = True
+        elif arg == "--help":
+            help_requested = True
         else:
             args.append(arg)
-    if args == ["--version"]:
-        print(f"oc-portal {VERSION}")
+    args.extend(literal)
+    if help_requested:
+        if json_mode:
+            print(json.dumps({"ok": True, "usage": USAGE}, ensure_ascii=False))
+        else:
+            print(USAGE)
         return 0
-    if args and args[0] in ("--help", "-h"):
-        print(USAGE)
+    if args == ["--version"] and not literal:
+        print(f"oc-portal {VERSION}")
         return 0
     if not args:
         print(USAGE, file=sys.stderr)
@@ -1898,6 +1945,14 @@ def main(argv=None):
     except OSError:
         return _report_error(
             PortalError("internal_error", "falha de I/O no estado local."),
+            json_mode,
+        )
+    except Exception as error:
+        return _report_error(
+            PortalError(
+                "internal_error",
+                f"falha inesperada ({type(error).__name__}) ao executar o comando.",
+            ),
             json_mode,
         )
 
