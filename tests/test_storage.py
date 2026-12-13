@@ -106,7 +106,7 @@ class StorageTest(unittest.TestCase):
         path = self.portal.token_write("desktop", "segredo-fixture")
         path.chmod(0o644)
 
-        with mock.patch("os.chmod", side_effect=OSError("sem permissao")):
+        with mock.patch.object(Path, "chmod", side_effect=OSError("sem permissao")):
             with self.assertRaises(self.portal.PortalError) as ctx:
                 self.portal.token_read("desktop")
 
