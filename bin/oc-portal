@@ -4,6 +4,7 @@
 import base64
 import datetime
 import fcntl
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -23,7 +24,7 @@ from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 VERSION = "0.1.0"
 
 USAGE = """uso: oc-portal <comando> [--json]
-comandos: list, pair, sessions, projects, browse"""
+comandos: list, pair, sessions, projects, browse, use, status, off"""
 
 LIST_CONNECT_TIMEOUT = 2
 LIST_TOTAL_TIMEOUT = 4
@@ -32,6 +33,13 @@ _LIST_USAGE = "uso: oc-portal list [--json]"
 _SESSIONS_USAGE = "uso: oc-portal sessions <alias> [--limit N] [--json]"
 _PROJECTS_USAGE = "uso: oc-portal projects <alias> [--json]"
 _BROWSE_USAGE = "uso: oc-portal browse <alias> [path] [--json]"
+_USE_USAGE = (
+    "uso: oc-portal use <alias> <sessionID> [--ask|--auto] [--json] | "
+    "oc-portal use <alias> --new-dir <path> [--title T] [--retry] "
+    "[--ask|--auto] [--json]"
+)
+_STATUS_USAGE = "uso: oc-portal status [--json]"
+_OFF_USAGE = "uso: oc-portal off [--json]"
 _SESSIONS_DEFAULT_LIMIT = 20
 _SESSIONS_MAX_LIMIT = 100
 
@@ -638,16 +646,24 @@ def state_key():
     return value
 
 
+def _chat_file(prefix, key):
+    return _data_dir() / f"{prefix}-{key}.json"
+
+
 def state_path():
-    return _data_dir() / f"active-{state_key()}.json"
+    return _chat_file("active", state_key())
 
 
-def state_load():
+def _state_load_for(key):
     message = "estado ativo inválido; use `oc-portal off` para limpar."
-    data = _load_json(state_path(), {}, message)
+    data = _load_json(_chat_file("active", key), {}, message)
     if not isinstance(data, dict):
         raise PortalError("invalid_state", message)
     return data
+
+
+def state_load():
+    return _state_load_for(state_key())
 
 
 def state_write(data):
@@ -667,19 +683,43 @@ def state_remove():
         ) from None
 
 
+def _optional_state_key():
+    value = os.environ.get("OPENCODE_SESSION_ID")
+    if not value:
+        return None
+    validate_state_key(value)
+    return value
+
+
+def _is_valid_active_state(data):
+    if not isinstance(data, dict):
+        return False
+    for field in ("alias", "url", "tokenFile", "sessionID", "directory"):
+        if not isinstance(data.get(field), str) or not data[field]:
+            return False
+    title = data.get("title")
+    if title is not None and not isinstance(title, str):
+        return False
+    return isinstance(data.get("auto"), bool)
+
+
 def queue_path():
-    return _data_dir() / f"pending-{state_key()}.json"
+    return _chat_file("pending", state_key())
 
 
-def queue_load():
+def _queue_load_for(key):
     message = "fila pendente inválida; use `oc-portal off` para limpar."
-    data = _load_json(queue_path(), {"items": []}, message)
+    data = _load_json(_chat_file("pending", key), {"items": []}, message)
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list) or not all(
         isinstance(item, dict) for item in items
     ):
         raise PortalError("invalid_state", message)
     return items
+
+
+def queue_load():
+    return _queue_load_for(state_key())
 
 
 def queue_save(items):
@@ -1141,12 +1181,16 @@ def _instance_url(alias):
     return url
 
 
-def _remote_json(alias, path):
+def _remote_call(alias, path, data=None):
     url = _instance_url(alias)
+    action = "consultar o host" if data is None else "enviar para o host"
     try:
-        status, body = http_get(path, base_url=url, alias=alias)
+        if data is None:
+            status, body = http_get(path, base_url=url, alias=alias)
+        else:
+            status, body = http_post_json(path, data, base_url=url, alias=alias)
     except TimeoutError:
-        raise PortalError("timeout", "timeout ao consultar o host.") from None
+        raise PortalError("timeout", f"timeout ao {action}.") from None
     except ValueError:
         raise PortalError(
             "invalid_state", f"URL inválida no registro de `{alias}`; refaça o pareamento."
@@ -1158,6 +1202,14 @@ def _remote_json(alias, path):
     if status in (401, 403) or not 200 <= status < 300:
         _raise_for_http_error(status, path)
     return decode_json_response(status, body)
+
+
+def _remote_json(alias, path):
+    return _remote_call(alias, path)
+
+
+def _remote_post(alias, path, data):
+    return _remote_call(alias, path, data)
 
 
 def _format_millis(value):
@@ -1357,6 +1409,250 @@ def _print_browse(result, json_mode):
         print(f"{index}. {entry['name']}  {entry['path']}")
 
 
+def _hostname_for(entry):
+    hostname = entry.get("hostname")
+    if isinstance(hostname, str) and hostname:
+        return hostname
+    url = entry.get("url")
+    if isinstance(url, str) and url:
+        return urlsplit(url).hostname
+    return None
+
+
+def _session_info(alias, session_id):
+    try:
+        payload = _remote_json(alias, f"/api/session/{session_id}")
+    except PortalError as error:
+        if error.status == 404:
+            raise PortalError(
+                "session_not_found",
+                f"sessão `{session_id}` não encontrada no host.",
+                404,
+            ) from None
+        raise
+    info = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(info, dict):
+        raise PortalError("remote_error", "resposta inválida de /api/session.")
+    return info
+
+
+def _session_directory(info):
+    directory = _nested_dict(info, "location").get("directory")
+    if not isinstance(directory, str) or not directory:
+        raise PortalError("remote_error", "sessão sem location.directory.")
+    return directory
+
+
+def _write_active_state(alias, entry, summary):
+    url = entry.get("url")
+    if not isinstance(url, str) or not url:
+        raise PortalError(
+            "invalid_state", f"URL ausente no registro de `{alias}`; refaça o pareamento."
+        )
+    token_file = entry.get("token")
+    if not isinstance(token_file, str) or not token_file:
+        token_file = f"{alias}.token"
+    queue_clear()
+    state_write(
+        {
+            "alias": alias,
+            "url": url,
+            "tokenFile": token_file,
+            "sessionID": summary["sessionID"],
+            "title": summary["title"],
+            "directory": summary["directory"],
+            "auto": summary["auto"],
+            "connectedAt": _now_iso(),
+        }
+    )
+    return summary
+
+
+def _active_summary(alias, entry, session_id, title, directory, auto):
+    return {
+        "alias": alias,
+        "hostname": _hostname_for(entry),
+        "sessionID": session_id,
+        "title": title if isinstance(title, str) else None,
+        "directory": directory,
+        "auto": bool(auto),
+    }
+
+
+def use_session(alias, session_id, auto=True):
+    state_key()
+    validate_session_id(session_id)
+    entry = registry_get(alias)
+    info = _session_info(alias, session_id)
+    if info.get("parentID"):
+        raise PortalError(
+            "invalid_usage",
+            "sessão filha não pode ser ativada; escolha a sessão-raiz.",
+        )
+    if _nested_dict(info, "time").get("archived"):
+        raise PortalError("invalid_usage", "sessão arquivada não pode ser ativada.")
+    title = info.get("title") if isinstance(info.get("title"), str) else None
+    directory = _session_directory(info)
+    summary = _active_summary(alias, entry, session_id, title, directory, auto)
+    return _write_active_state(alias, entry, summary)
+
+
+def _sha256_text(value):
+    return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _find_session_item(path_hash, title_hash):
+    for item in queue_load():
+        if (
+            item.get("kind") == "session"
+            and item.get("pathHash") == path_hash
+            and item.get("titleHash") == title_hash
+            and isinstance(item.get("id"), str)
+            and item["id"]
+        ):
+            return item
+    return None
+
+
+def _drop_session_items():
+    items = [item for item in queue_load() if item.get("kind") != "session"]
+    queue_save(items)
+
+
+def use_new_dir(alias, path, title=None, retry=False, auto=True):
+    state_key()
+    entry = registry_get(alias)
+    validate_host_path(path)
+    directory = _normalize_path(path)
+    if title is not None and (not isinstance(title, str) or not title):
+        raise PortalError("invalid_usage", "título vazio.")
+    path_hash = _sha256_text(directory)
+    title_hash = _sha256_text(title or "")
+    item = _find_session_item(path_hash, title_hash) if retry else None
+    if retry and item is None:
+        raise PortalError(
+            "invalid_usage",
+            "--retry sem item de sessão correspondente; repita sem --retry.",
+        )
+    listing = _remote_json(alias, "/api/fs/list?" + urlencode({"path": directory}))
+    if not isinstance(listing, dict):
+        raise PortalError("remote_error", "resposta inválida de /api/fs/list.")
+    if retry:
+        session_id = item["id"]
+    else:
+        session_id = gen_session_id()
+        _drop_session_items()
+        queue_append(
+            {
+                "kind": "session",
+                "id": session_id,
+                "pathHash": path_hash,
+                "titleHash": title_hash,
+                "status": "in_flight",
+                "startedAt": _now_iso(),
+            }
+        )
+    body = {"id": session_id, "location": {"directory": directory}}
+    if title is not None:
+        body["title"] = title
+    try:
+        payload = _remote_post(alias, "/api/session", body)
+    except PortalError as error:
+        ambiguous = error.kind in ("timeout", "offline", "unauthorized") or (
+            error.status is not None and error.status >= 500
+        )
+        if not ambiguous:
+            queue_remove(session_id)
+        raise
+    info = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(info, dict) or not isinstance(info.get("id"), str):
+        queue_remove(session_id)
+        raise PortalError("remote_error", "resposta inválida de /api/session.")
+    response_directory = _nested_dict(info, "location").get("directory")
+    if not isinstance(response_directory, str) or not response_directory:
+        response_directory = directory
+    response_title = info.get("title")
+    if not isinstance(response_title, str):
+        response_title = title
+    summary = _active_summary(
+        alias,
+        entry,
+        info["id"],
+        response_title,
+        response_directory,
+        auto,
+    )
+    return _write_active_state(alias, entry, summary)
+
+
+def _print_use(result, json_mode):
+    if json_mode:
+        print(json.dumps({"ok": True, **result}, ensure_ascii=False))
+        return
+    host = result["hostname"] or "host desconhecido"
+    title = result["title"] or "(sem título)"
+    if result["auto"]:
+        detail = "auto-aprovação ativa"
+    else:
+        detail = "permissões serão reportadas; nada será auto-aprovado"
+    print(
+        f'Conectado: {result["alias"]} ({host}) / {title} — {detail}. '
+        '"desconecte" encerra.'
+    )
+    print(f"diretório: {result['directory']}")
+
+
+def status_snapshot():
+    key = _optional_state_key()
+    if key is None:
+        return None
+    if not _chat_file("active", key).exists():
+        return None
+    data = _state_load_for(key)
+    if not _is_valid_active_state(data):
+        raise PortalError(
+            "invalid_state", "estado ativo inválido; use `oc-portal off` para limpar."
+        )
+    items = _queue_load_for(key)
+    in_flight = bool(items) and items[0].get("status") == "in_flight"
+    queued = sum(1 for item in items if item.get("status") == "queued")
+    return {
+        "alias": data["alias"],
+        "sessionID": data["sessionID"],
+        "title": data.get("title"),
+        "directory": data["directory"],
+        "queue": {"inFlight": in_flight, "queued": queued},
+    }
+
+
+def _print_status(snapshot, json_mode):
+    if json_mode:
+        if snapshot is None:
+            payload = {"ok": True, "active": False}
+        else:
+            payload = {
+                "ok": True,
+                "active": True,
+                "alias": snapshot["alias"],
+                "sessionID": snapshot["sessionID"],
+                "title": snapshot["title"],
+                "directory": snapshot["directory"],
+                "queue": snapshot["queue"],
+            }
+        print(json.dumps(payload, ensure_ascii=False))
+        return
+    if snapshot is None:
+        print("sem conexão ativa.")
+        return
+    title = snapshot["title"] or "(sem título)"
+    print(f"ativo: {snapshot['alias']} / {title}")
+    print(f"diretório: {snapshot['directory']}")
+    queue = snapshot["queue"]
+    if queue["inFlight"] or queue["queued"]:
+        in_flight = 1 if queue["inFlight"] else 0
+        print(f"fila: {in_flight} em voo, {queue['queued']} na fila")
+
+
 def _cmd_list(args, json_mode):
     if args:
         raise PortalError("invalid_usage", _LIST_USAGE)
@@ -1448,6 +1744,104 @@ def _cmd_browse(args, json_mode):
     return 0
 
 
+def _parse_use_args(args):
+    alias = None
+    session_id = None
+    new_dir = None
+    title = None
+    retry = False
+    auto = True
+    auto_seen = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("--ask", "--auto"):
+            value = arg == "--auto"
+            if auto_seen is not None and auto_seen != value:
+                raise PortalError(
+                    "invalid_usage", "use aceita apenas um de --ask e --auto."
+                )
+            auto_seen = value
+            auto = value
+        elif arg == "--new-dir":
+            index += 1
+            if index >= len(args) or new_dir is not None:
+                raise PortalError("invalid_usage", _USE_USAGE)
+            new_dir = args[index]
+        elif arg == "--title":
+            index += 1
+            if index >= len(args) or title is not None:
+                raise PortalError("invalid_usage", _USE_USAGE)
+            title = args[index]
+        elif arg == "--retry":
+            if retry:
+                raise PortalError("invalid_usage", _USE_USAGE)
+            retry = True
+        elif arg.startswith("-"):
+            raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
+        elif alias is None:
+            alias = arg
+        elif session_id is None:
+            session_id = arg
+        else:
+            raise PortalError("invalid_usage", _USE_USAGE)
+        index += 1
+    if alias is None:
+        raise PortalError("invalid_usage", _USE_USAGE)
+    if new_dir is None:
+        if session_id is None or retry or title is not None:
+            raise PortalError("invalid_usage", _USE_USAGE)
+    elif session_id is not None:
+        raise PortalError("invalid_usage", _USE_USAGE)
+    return {
+        "alias": alias,
+        "session_id": session_id,
+        "new_dir": new_dir,
+        "title": title,
+        "retry": retry,
+        "auto": auto,
+    }
+
+
+def _cmd_use(args, json_mode):
+    options = _parse_use_args(args)
+    if options["new_dir"] is not None:
+        result = use_new_dir(
+            options["alias"],
+            options["new_dir"],
+            title=options["title"],
+            retry=options["retry"],
+            auto=options["auto"],
+        )
+    else:
+        result = use_session(
+            options["alias"], options["session_id"], auto=options["auto"]
+        )
+    _print_use(result, json_mode)
+    return 0
+
+
+def _cmd_status(args, json_mode):
+    if args:
+        raise PortalError("invalid_usage", _STATUS_USAGE)
+    snapshot = status_snapshot()
+    _print_status(snapshot, json_mode)
+    return 0 if snapshot is not None else 1
+
+
+def _cmd_off(args, json_mode):
+    if args:
+        raise PortalError("invalid_usage", _OFF_USAGE)
+    state_key()
+    queue_clear()
+    state_remove()
+    if json_mode:
+        print(json.dumps({"ok": True, "active": False}))
+    else:
+        print("desconectado.")
+    return 0
+
+
 def _report_error(error, json_mode):
     if json_mode:
         payload = {
@@ -1492,6 +1886,12 @@ def main(argv=None):
             return _cmd_projects(rest, json_mode)
         if command == "browse":
             return _cmd_browse(rest, json_mode)
+        if command == "use":
+            return _cmd_use(rest, json_mode)
+        if command == "status":
+            return _cmd_status(rest, json_mode)
+        if command == "off":
+            return _cmd_off(rest, json_mode)
         raise PortalError("invalid_usage", f"subcomando desconhecido: `{command}`.")
     except PortalError as error:
         return _report_error(error, json_mode)

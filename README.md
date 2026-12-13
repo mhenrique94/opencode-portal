@@ -93,15 +93,15 @@ Com a skill `portal` instalada, o fluxo no chat é:
 5. Diga “desconecte” para encerrar e voltar ao comportamento local.
 
 Enquanto o transporte não estiver implementado, os passos acima são o contrato previsto;
-`oc-portal list`, `pair`, `sessions`, `projects` e `browse` já funcionam, e os demais
-subcomandos ainda estão em construção.
+`oc-portal list`, `pair`, `sessions`, `projects`, `browse`, `use`, `status` e `off` já
+funcionam, e os demais subcomandos ainda estão em construção.
 
 ## Status
 
 Em construção. Hoje o repositório tem a licença MIT, este README, o `bin/oc-portal` com
-`list`/`pair` e a leitura remota (`sessions`, `projects`, `browse`), a base de
-storage/HTTP, a skill `portal`, o comando `/portal`, testes iniciais e CI. Ainda faltam:
-estado ativo por chat (`use`/`status`/`off`), transporte, instalação final, documentação
+`list`/`pair`, a leitura remota (`sessions`, `projects`, `browse`) e o estado ativo por
+chat (`use`, `status`, `off`), a base de storage/HTTP, a skill `portal`, o comando
+`/portal`, testes iniciais e CI. Ainda faltam: transporte, instalação final, documentação
 de troubleshooting e validação de ponta a ponta.
 
 ## Segurança
