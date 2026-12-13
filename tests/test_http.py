@@ -1,9 +1,17 @@
 import base64
 import json
+import os
+import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest import mock
 
+from helpers import load_portal
 from mock_server import (
     FIXTURE_HOSTNAME,
     FIXTURE_TOKEN,
@@ -89,6 +97,153 @@ class MockServerTest(unittest.TestCase):
             self.assertTrue(server.requests)
             for entry in server.requests:
                 self.assertEqual(len(entry), 2)
+
+
+class HttpClientTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.portal = load_portal()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        self.env = mock.patch.dict(
+            os.environ, {"HOME": str(self.home), "OPENCODE_SESSION_ID": "chat-1"}
+        )
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.alias = "desktop"
+
+    def start(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        server = stack.enter_context(start_server())
+        self.base = f"http://127.0.0.1:{server.server_address[1]}"
+        return server
+
+    def token(self, value=FIXTURE_TOKEN):
+        self.portal.token_write(self.alias, value)
+
+    def request_kwargs(self, timeout=5):
+        return {
+            "base_url": self.base,
+            "alias": self.alias,
+            "timeout": timeout,
+        }
+
+    def test_get_info_with_basic_auth(self):
+        server = self.start()
+        self.token()
+
+        status, body = self.portal.http_get(
+            "/api/info", **self.request_kwargs()
+        )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["hostname"], FIXTURE_HOSTNAME)
+        self.assertEqual(server.requests[-1], ("GET", "/api/info"))
+
+    def test_post_json_sends_json_body(self):
+        server = self.start()
+        self.token()
+
+        def echo(handler, body):
+            return 200, {
+                "received": json.loads(body),
+                "contentType": handler.headers.get("Content-Type"),
+            }
+
+        server.add_route("POST", "/api/echo", echo)
+
+        status, body = self.portal.http_post_json(
+            "/api/echo", {"texto": "olá"}, **self.request_kwargs()
+        )
+
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["received"], {"texto": "olá"})
+        self.assertEqual(payload["contentType"], "application/json")
+
+    def test_error_status_and_body_are_preserved(self):
+        self.start()
+        self.token("token-errado")
+
+        status, body = self.portal.http_get(
+            "/api/info", **self.request_kwargs()
+        )
+
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body)["message"], "unauthorized")
+
+    def test_non_json_response_raises_remote_error(self):
+        server = self.start()
+        self.token()
+        server.add_raw_route("GET", "/proxy", 200, b"<html>tunel</html>")
+
+        status, body = self.portal.http_get("/proxy", **self.request_kwargs())
+
+        self.assertEqual(status, 200)
+        with self.assertRaises(self.portal.PortalError) as ctx:
+            self.portal.decode_json_response(status, body)
+        self.assertEqual(ctx.exception.kind, "remote_error")
+        self.assertEqual(ctx.exception.status, 200)
+        self.assertIn("não-JSON", ctx.exception.message)
+
+    def test_timeout_is_propagated(self):
+        server = self.start()
+        self.token()
+
+        def slow(handler, body):
+            time.sleep(0.5)
+            return 200, {}
+
+        server.add_route("GET", "/api/slow", slow)
+
+        with self.assertRaises(TimeoutError):
+            self.portal.http_get(
+                "/api/slow", **self.request_kwargs(timeout=0.05)
+            )
+
+    def test_token_never_appears_in_output_or_exception(self):
+        server = self.start()
+        self.token()
+
+        stdout = StringIO()
+        stderr = StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            status, body = self.portal.http_get(
+                "/api/info", **self.request_kwargs()
+            )
+            self.assertEqual(status, 200)
+            with self.assertRaises(self.portal.PortalError) as ctx:
+                self.portal.decode_json_response(500, b"<html>erro</html>")
+
+        combined = stdout.getvalue() + stderr.getvalue() + str(ctx.exception)
+        self.assertNotIn(FIXTURE_TOKEN, combined)
+        self.assertNotIn(FIXTURE_TOKEN, body.decode("utf-8"))
+        for method, path in server.requests:
+            self.assertNotIn(FIXTURE_TOKEN, method)
+            self.assertNotIn(FIXTURE_TOKEN, path)
+
+    def test_empty_success_body_decodes_to_none(self):
+        self.assertIsNone(self.portal.decode_json_response(204, b""))
+        self.assertIsNone(self.portal.decode_json_response(200, b""))
+
+    def test_empty_error_body_is_remote_error(self):
+        with self.assertRaises(self.portal.PortalError) as ctx:
+            self.portal.decode_json_response(502, b"")
+
+        self.assertEqual(ctx.exception.kind, "remote_error")
+        self.assertEqual(ctx.exception.status, 502)
+
+    def test_missing_token_is_unauthorized_error(self):
+        self.start()
+
+        with self.assertRaises(self.portal.PortalError) as ctx:
+            self.portal.http_get("/api/info", **self.request_kwargs())
+
+        self.assertEqual(ctx.exception.kind, "unauthorized")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 import base64
 import hmac
 import json
+import sys
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +30,7 @@ class MockPortalServer(ThreadingHTTPServer):
         self.token = token
         self.requests = []
         self.routes = {}
+        self.raw_routes = {}
         self.lock = threading.Lock()
         self.thread = None
         self.add_route("GET", "/api/info", info_route)
@@ -36,9 +38,18 @@ class MockPortalServer(ThreadingHTTPServer):
     def add_route(self, method, path, handler):
         self.routes[(method.upper(), path)] = handler
 
+    def add_raw_route(self, method, path, status, body, content_type="text/html"):
+        self.raw_routes[(method.upper(), path)] = (status, body, content_type)
+
     def record(self, method, path):
         with self.lock:
             self.requests.append((method, path))
+
+    def handle_error(self, request, client_address):
+        error = sys.exc_info()[1]
+        if isinstance(error, (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class MockPortalHandler(BaseHTTPRequestHandler):
@@ -60,6 +71,11 @@ class MockPortalHandler(BaseHTTPRequestHandler):
             return
         if not self._authorized():
             self._send_json(401, {"message": "unauthorized"})
+            return
+        raw = self.server.raw_routes.get((method, path))
+        if raw is not None:
+            status, body, content_type = raw
+            self._send_raw(status, body, content_type)
             return
         handler = self.server.routes.get((method, path))
         if handler is None:
@@ -87,8 +103,11 @@ class MockPortalHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status, payload):
         data = json.dumps(payload).encode("utf-8")
+        self._send_raw(status, data, "application/json")
+
+    def _send_raw(self, status, data, content_type):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
