@@ -59,6 +59,21 @@ def server_base(server):
     return f"http://127.0.0.1:{server.server_address[1]}"
 
 
+def active_state(server, **extra):
+    data = {
+        "alias": "desktop",
+        "url": server_base(server),
+        "tokenFile": "desktop.token",
+        "sessionID": "ses_abc",
+        "title": "Parser remoto",
+        "directory": "/home/u/proj",
+        "auto": True,
+        "connectedAt": "2026-12-13T00:00:00-03:00",
+    }
+    data.update(extra)
+    return data
+
+
 def closed_base():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
