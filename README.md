@@ -58,11 +58,49 @@ Fluxo previsto, ainda não implementado:
 - **Instalação:** o clone do repositório precisa ficar em `~/Github/opencode-portal`; a
   configuração global usa symlinks, nunca cópias.
 
+## Instalação
+
+> **Dev até o transporte.** A instalação por symlinks abaixo é para desenvolvimento e
+> testes; a instalação final será documentada depois da validação do transporte.
+
+O repositório é a fonte de verdade. Se já existir uma cópia antiga nos destinos, remova-a
+antes de criar os links. Depois, crie os symlinks:
+
+```bash
+ln -s ~/Github/opencode-portal/skills/portal ~/.config/opencode/skills/portal
+ln -s ~/Github/opencode-portal/commands/portal.md ~/.config/opencode/commands/portal.md
+ln -s ~/Github/opencode-portal/bin/oc-portal ~/.local/bin/oc-portal
+```
+
+Confirme que `~/.local/bin` está no `PATH` e que o script responde:
+
+```bash
+oc-portal --version
+```
+
+## Uso
+
+Com a skill `portal` instalada, o fluxo no chat é:
+
+1. Peça para conectar: “conecte ao desktop”. O agente lista as instâncias e sessões, e você
+   escolhe onde trabalhar.
+2. Depois de conectado, mensagens comuns são enviadas à sessão remota; o agente mostra
+   apenas o texto final.
+3. `/portal <comando> <args>` executa um comando na sessão remota. Se o comando não
+   existir no host, a tarefa é reenviada como prompt natural.
+4. Perguntas e permissões pendentes são mostradas com detalhes; você decide no chat (e o
+   agente usa `answer`/`permit`) ou no próprio host. O agente nunca decide sozinho.
+5. Diga “desconecte” para encerrar e voltar ao comportamento local.
+
+Enquanto o transporte não estiver implementado, os passos acima são o contrato previsto;
+`oc-portal` ainda só responde a `--version`.
+
 ## Status
 
-Em construção. Hoje o repositório tem apenas a licença MIT e este README. Ainda faltam:
-script `oc-portal`, skill `portal`, comando `/portal`, testes, CI, documentação de
-uso/instalação e validação de ponta a ponta.
+Em construção. Hoje o repositório tem a licença MIT, este README, o esqueleto do
+`bin/oc-portal` (apenas `--version`), a skill `portal`, o comando `/portal`, testes
+iniciais e CI. Ainda faltam: subcomandos reais, instalação final, documentação de
+troubleshooting e validação de ponta a ponta.
 
 ## Segurança
 
