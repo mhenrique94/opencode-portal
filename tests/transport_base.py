@@ -47,6 +47,83 @@ def session_item(**extra):
     return data
 
 
+def child_session_item(session_id="ses_child"):
+    return session_item(id=session_id, title="Filha")
+
+
+def permission_item(
+    request_id="per_1",
+    session_id="ses_abc",
+    required=False,
+    action="bash",
+    resources=None,
+):
+    return {
+        "id": request_id,
+        "sessionID": session_id,
+        "action": action,
+        "resources": resources if resources is not None else ["echo teste"],
+        "metadata": {"required": required},
+    }
+
+
+def form_item(form_id="frm_1", session_id="ses_abc"):
+    return {
+        "id": form_id,
+        "sessionID": session_id,
+        "title": "Qual abordagem?",
+        "metadata": {"origin": "test"},
+        "fields": [
+            {
+                "key": "color",
+                "type": "string",
+                "title": "Cor",
+                "default": "red",
+                "options": [
+                    {"value": "red", "label": "Vermelho"},
+                    {"value": "blue", "label": "Azul"},
+                ],
+            },
+            {
+                "key": "size",
+                "type": "string",
+                "title": "Tamanho",
+                "when": [{"key": "color", "op": "eq", "value": "red"}],
+                "hidden": True,
+            },
+            {
+                "key": "tags",
+                "type": "multiselect",
+                "title": "Tags",
+                "options": [
+                    {"value": "a", "label": "A"},
+                    {"value": "b", "label": "B"},
+                ],
+                "minItems": 1,
+            },
+            {
+                "key": "notify",
+                "type": "boolean",
+                "title": "Notificar",
+                "default": True,
+            },
+            {
+                "key": "count",
+                "type": "number",
+                "title": "Quantidade",
+                "minimum": 1,
+                "maximum": 10,
+            },
+            {
+                "key": "site",
+                "type": "external",
+                "title": "Site",
+                "url": "https://example.com",
+            },
+        ],
+    }
+
+
 class TransportTestCase(PortalCliTestCase):
     def setUp(self):
         super().setUp()
@@ -70,7 +147,7 @@ class TransportTestCase(PortalCliTestCase):
         self.portal.state_write(state)
         return state
 
-    def add_precheck_routes(self, server, children=None):
+    def add_empty_forms(self, server, children=None):
         server.add_route(
             "GET",
             "/api/session",
@@ -94,6 +171,9 @@ class TransportTestCase(PortalCliTestCase):
                 {"location": {"directory": "/home/u/proj"}, "data": []},
             ),
         )
+
+    def add_precheck_routes(self, server, children=None):
+        self.add_empty_forms(server, children=children)
         server.add_route(
             "GET",
             "/api/session/ses_abc",
@@ -146,6 +226,7 @@ class TransportTestCase(PortalCliTestCase):
         return seen
 
     def add_empty_probes(self, server):
+        self.add_empty_forms(server)
         server.add_route(
             "GET",
             "/api/experimental/job",
@@ -166,6 +247,16 @@ class TransportTestCase(PortalCliTestCase):
         server.add_route(
             "POST", "/api/experimental/session/ses_abc/wait", handler
         )
+
+    def add_reply(self, server, path, status=204):
+        seen = {}
+
+        def handler(request, body):
+            seen["body"] = json.loads(body.decode("utf-8")) if body else None
+            return status, None
+
+        server.add_route("POST", path, handler)
+        return seen
 
     def _run(self, func, *args, **kwargs):
         stderr = StringIO()

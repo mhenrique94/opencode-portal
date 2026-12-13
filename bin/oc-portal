@@ -47,8 +47,15 @@ _USE_USAGE = (
 )
 _STATUS_USAGE = "uso: oc-portal status [--json]"
 _OFF_USAGE = "uso: oc-portal off [--json]"
+_ANSWER_USAGE = "uso: oc-portal answer <formID> [--session <id>] [--json]"
+_PERMIT_USAGE = (
+    "uso: oc-portal permit <requestID> --decision once|always|reject "
+    "[--message M] [--session <id>] [--json]"
+)
 _SESSIONS_DEFAULT_LIMIT = 20
 _SESSIONS_MAX_LIMIT = 100
+_PERMIT_DECISIONS = ("once", "always", "reject")
+_REQUEST_LABELS = {"form": "formulário", "permission": "permissão"}
 USAGE = "\n".join(
     (
         "uso: oc-portal <comando> [flags] [argumentos]",
@@ -65,6 +72,8 @@ USAGE = "\n".join(
                 _USE_USAGE,
                 _STATUS_USAGE,
                 _OFF_USAGE,
+                _ANSWER_USAGE,
+                _PERMIT_USAGE,
             )
         ),
         "",
@@ -185,6 +194,21 @@ def validate_state_key(value):
     if ".." in text or not _STATE_KEY_RE.fullmatch(text):
         raise PortalError(
             "invalid_usage", "OPENCODE_SESSION_ID deve ser um nome de arquivo seguro."
+        )
+    return None
+
+
+def validate_request_id(value, label):
+    """Valida um Form/Permission ID devolvido pelo host."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or "/" in value
+        or ".." in value
+        or any(char.isspace() for char in value)
+    ):
+        raise PortalError(
+            "invalid_usage", f"{label} inválido; use o id devolvido pelo host."
         )
     return None
 
@@ -1579,6 +1603,36 @@ def _partition_jobs(jobs):
     return background, blocking, children
 
 
+def _permission_summary(permission):
+    resources = permission.get("resources")
+    return {
+        "id": permission.get("id"),
+        "sessionID": permission.get("sessionID"),
+        "action": permission.get("action"),
+        "resources": resources if isinstance(resources, list) else [],
+    }
+
+
+def _form_summary(form):
+    fields = form.get("fields")
+    title = form.get("title")
+    return {
+        "id": form.get("id"),
+        "sessionID": form.get("sessionID"),
+        "title": title if isinstance(title, str) else "",
+        "fields": fields if isinstance(fields, list) else [],
+    }
+
+
+def _session_field_items(state, session_ids, field, *, target_first=True):
+    for index, current in enumerate(session_ids):
+        target = target_first and index == 0
+        for item in _session_list_field(
+            state, current, field, target=target
+        ):
+            yield current, item
+
+
 def _auto_approve_permission(state, permission):
     request_id = permission.get("id")
     session_id = permission.get("sessionID")
@@ -1586,19 +1640,100 @@ def _auto_approve_permission(state, permission):
         raise PortalError("remote_error", "permissão sem id na resposta do host.")
     if not isinstance(session_id, str) or not session_id:
         session_id = state.get("sessionID")
-    path = f"/api/session/{session_id}/permission/{request_id}/reply"
+    permission_reply(state, session_id, request_id, "once")
+
+
+def handle_permissions(state, session_ids, auto, *, source):
+    """Auto-aprova permissões não `required` e reporta as que exigem decisão."""
+    _require_active_state(state)
+    required = []
+    for _, permission in _session_field_items(
+        state, session_ids, "permission"
+    ):
+        if (
+            auto
+            and _nested_dict(permission, "metadata").get("required") is not True
+        ):
+            _auto_approve_permission(state, permission)
+        else:
+            required.append(permission)
+    if required:
+        raise PortalError(
+            "permission_required",
+            "O host aguarda uma decisão de permissão.",
+            details={
+                "source": source,
+                "permission": _permission_summary(required[0]),
+            },
+        )
+
+
+def handle_forms(state, session_ids, directory, *, source):
+    """Detecta formulários da sessão, das filhas e globais; nunca responde."""
+    _require_active_state(state)
+    forms = [
+        item
+        for _, item in _session_field_items(state, session_ids, "form")
+    ]
+    if isinstance(directory, str) and directory:
+        forms.extend(_global_forms(state, directory))
+    if forms:
+        raise PortalError(
+            "question",
+            "O host aguarda uma resposta no formulário.",
+            details={"source": source, "form": _form_summary(forms[0])},
+        )
+
+
+def form_reply(state, session_id, form_id, answer):
+    """Envia um `Form.Answer`; 404/409 significa que já foi resolvido."""
+    path = (
+        f"/api/session/{quote(session_id, safe='')}"
+        f"/form/{quote(form_id, safe='')}/reply"
+    )
     status, body = _transport_call(
         state,
         "POST",
         path,
-        {"decision": "once"},
+        {"answer": answer},
+        action="responder o formulário no host",
+        timeout=_TRANSPORT_FORMS_TIMEOUT,
+    )
+    if status in (404, 409):
+        return True
+    if status == 400:
+        detail = _error_message(body)
+        message = "o host recusou a resposta do formulário"
+        if detail:
+            message = f"{message}: {detail}"
+        raise PortalError("invalid_answer", f"{message}.", status)
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+    return False
+
+
+def permission_reply(state, session_id, request_id, decision, message=None):
+    """Envia uma decisão de permissão; 404/409 significa que já foi resolvido."""
+    data = {"decision": decision}
+    if message is not None:
+        data["message"] = message
+    path = (
+        f"/api/session/{quote(session_id, safe='')}"
+        f"/permission/{quote(request_id, safe='')}/reply"
+    )
+    status, body = _transport_call(
+        state,
+        "POST",
+        path,
+        data,
         action="responder a permissão no host",
         timeout=_TRANSPORT_TIMEOUT,
     )
     if status in (404, 409):
-        return
+        return True
     if not 200 <= status < 300:
         _raise_transport_error(status, body, path)
+    return False
 
 
 def precheck_session(state, session_id=None, auto=None, check_busy=True):
@@ -1607,37 +1742,8 @@ def precheck_session(state, session_id=None, auto=None, check_busy=True):
     allow_auto = state["auto"] if auto is None else bool(auto)
     session_ids = [target_id] + _child_session_ids(state, target_id)
 
-    required = []
-    for current in session_ids:
-        permissions = _session_list_field(
-            state, current, "permission", target=current == target_id
-        )
-        for permission in permissions:
-            if allow_auto and _nested_dict(permission, "metadata").get("required") is not True:
-                _auto_approve_permission(state, permission)
-            else:
-                required.append(permission)
-    if required:
-        raise PortalError(
-            "permission_required",
-            "O host aguarda uma decisão de permissão.",
-            details={"source": "precheck", "permission": required[0]},
-        )
-
-    forms = []
-    for current in session_ids:
-        forms.extend(
-            _session_list_field(state, current, "form", target=current == target_id)
-        )
-    directory = state.get("directory")
-    if isinstance(directory, str) and directory:
-        forms.extend(_global_forms(state, directory))
-    if forms:
-        raise PortalError(
-            "question",
-            "O host aguarda uma resposta no formulário.",
-            details={"source": "precheck", "form": forms[0]},
-        )
+    handle_permissions(state, session_ids, allow_auto, source="precheck")
+    handle_forms(state, session_ids, state.get("directory"), source="precheck")
 
     if not check_busy:
         return None
@@ -1882,7 +1988,9 @@ def wait_for_completion(
 ):
     _require_active_state(state)
     unavailable = set()
-    children = set()
+    probe_children = set(_child_session_ids(state, session_id))
+    probe_children.discard(session_id)
+    job_children = set()
     use_wait = True
     while True:
         if use_wait:
@@ -1898,14 +2006,18 @@ def wait_for_completion(
             state, session_id, prompt_created_at, unavailable=unavailable
         )
         background, blocking, new_children = _partition_jobs(jobs)
-        children.update(new_children)
+        job_children.update(new_children)
+        probe_children.update(new_children)
+        session_ids = [session_id] + sorted(probe_children)
+        handle_permissions(state, session_ids, state["auto"], source="turn")
+        handle_forms(state, session_ids, state.get("directory"), source="turn")
         if (
             not blocking
             and not inbox_pending(
                 state, session_id, prompt_created_at, unavailable=unavailable
             )
             and not active_sessions(
-                state, session_id, children, unavailable=unavailable
+                state, session_id, job_children, unavailable=unavailable
             )
         ):
             idle = idle_message(
@@ -2066,6 +2178,128 @@ def last_assistant_text(
         return joined, warning
 
     raise PortalError("no_response", "o host terminou sem texto de resposta.")
+
+
+def _request_session_ids(state):
+    active = state["sessionID"]
+    return [active] + _child_session_ids(state, active)
+
+
+def _resolve_request_session(session_id, session_ids):
+    validate_session_id(session_id)
+    if session_id not in session_ids:
+        raise PortalError(
+            "invalid_usage",
+            f"a sessão `{session_id}` não é a ativa nem uma filha ativa.",
+        )
+    return session_id
+
+
+def _session_request_entries(state, session_ids, field, *, target_first=True):
+    yield from _session_field_items(
+        state, session_ids, field, target_first=target_first
+    )
+
+
+def _global_form_entries(state):
+    directory = state.get("directory")
+    if isinstance(directory, str) and directory:
+        for item in _global_forms(state, directory):
+            owner = item.get("sessionID")
+            yield (owner if isinstance(owner, str) and owner else None), item
+
+
+def _resolve_request_target(state, field, request_id, session_id):
+    session_ids = _request_session_ids(state)
+    label = _REQUEST_LABELS[field]
+    if session_id is not None:
+        target = _resolve_request_session(session_id, session_ids)
+        for _, item in _session_request_entries(state, [target], field):
+            if item.get("id") == request_id:
+                return target, True
+        others = [current for current in session_ids if current != target]
+        for owner, item in _session_request_entries(
+            state, others, field, target_first=False
+        ):
+            if item.get("id") != request_id:
+                continue
+            raise PortalError(
+                "invalid_usage",
+                f"{label} `{request_id}` pertence à sessão `{owner}`, não a `{target}`.",
+            )
+        if field == "form":
+            for owner, item in _global_form_entries(state):
+                if item.get("id") != request_id:
+                    continue
+                if owner == target:
+                    return target, True
+                if owner not in session_ids:
+                    raise PortalError(
+                        "invalid_usage",
+                        f"{label} `{request_id}` pertence a uma sessão fora da árvore ativa.",
+                    )
+                raise PortalError(
+                    "invalid_usage",
+                    f"{label} `{request_id}` pertence à sessão `{owner}`, não a `{target}`.",
+                )
+        return target, True
+    for owner, item in _session_request_entries(state, session_ids, field):
+        if item.get("id") == request_id:
+            return owner, True
+    if field == "form":
+        for owner, item in _global_form_entries(state):
+            if item.get("id") != request_id:
+                continue
+            if owner in session_ids:
+                return owner, True
+            raise PortalError(
+                "invalid_usage",
+                f"{label} `{request_id}` pertence a uma sessão fora da árvore ativa.",
+            )
+    return None, False
+
+
+def _validate_answer_payload(payload):
+    if not isinstance(payload, dict):
+        raise PortalError(
+            "invalid_answer", "a resposta deve ser um objeto JSON (Form.Answer)."
+        )
+    return payload
+
+
+def answer_form(form_id, answer, session_id=None):
+    validate_request_id(form_id, "formID")
+    _validate_answer_payload(answer)
+    state = state_load()
+    _require_active_state(state)
+    target, needs_reply = _resolve_request_target(
+        state, "form", form_id, session_id
+    )
+    if not needs_reply:
+        return {"settled": True}
+    return {"settled": form_reply(state, target, form_id, answer)}
+
+
+def permit_request(request_id, decision, message=None, session_id=None):
+    validate_request_id(request_id, "requestID")
+    if decision not in _PERMIT_DECISIONS:
+        raise PortalError(
+            "invalid_usage", "decisão inválida; use once, always ou reject."
+        )
+    if message is not None and not isinstance(message, str):
+        raise PortalError("invalid_usage", "mensagem inválida.")
+    state = state_load()
+    _require_active_state(state)
+    target, needs_reply = _resolve_request_target(
+        state, "permission", request_id, session_id
+    )
+    if not needs_reply:
+        return {"settled": True}
+    return {
+        "settled": permission_reply(
+            state, target, request_id, decision, message
+        )
+    }
 
 
 def _format_millis(value):
@@ -2693,6 +2927,108 @@ def _cmd_off(args, json_mode):
     return 0
 
 
+def _read_answer_payload(text):
+    raw = text.strip()
+    if not raw:
+        raise PortalError(
+            "invalid_answer",
+            "resposta vazia no stdin; envie um objeto JSON (Form.Answer).",
+        )
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        raise PortalError(
+            "invalid_answer",
+            "resposta inválida no stdin; envie um objeto JSON (Form.Answer).",
+        ) from None
+    return _validate_answer_payload(payload)
+
+
+def _parse_answer_args(args):
+    form_id = None
+    session_id = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--session":
+            index += 1
+            if index >= len(args) or session_id is not None:
+                raise PortalError("invalid_usage", _ANSWER_USAGE)
+            session_id = args[index]
+        elif _is_flag(arg):
+            raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
+        elif form_id is None:
+            form_id = arg
+        else:
+            raise PortalError("invalid_usage", _ANSWER_USAGE)
+        index += 1
+    if form_id is None:
+        raise PortalError("invalid_usage", _ANSWER_USAGE)
+    return form_id, session_id
+
+
+def _cmd_answer(args, json_mode):
+    form_id, session_id = _parse_answer_args(args)
+    answer = _read_answer_payload(sys.stdin.read())
+    result = answer_form(form_id, answer, session_id=session_id)
+    if json_mode:
+        print(json.dumps({"ok": True, "settled": result["settled"]}))
+    elif result["settled"]:
+        print("formulário não está mais pendente; nada a fazer.")
+    else:
+        print("resposta enviada.")
+    return 0
+
+
+def _parse_permit_args(args):
+    request_id = None
+    decision = None
+    message = None
+    session_id = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--decision":
+            index += 1
+            if index >= len(args) or decision is not None:
+                raise PortalError("invalid_usage", _PERMIT_USAGE)
+            decision = args[index]
+        elif arg == "--message":
+            index += 1
+            if index >= len(args) or message is not None:
+                raise PortalError("invalid_usage", _PERMIT_USAGE)
+            message = args[index]
+        elif arg == "--session":
+            index += 1
+            if index >= len(args) or session_id is not None:
+                raise PortalError("invalid_usage", _PERMIT_USAGE)
+            session_id = args[index]
+        elif _is_flag(arg):
+            raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
+        elif request_id is None:
+            request_id = arg
+        else:
+            raise PortalError("invalid_usage", _PERMIT_USAGE)
+        index += 1
+    if request_id is None or decision not in _PERMIT_DECISIONS:
+        raise PortalError("invalid_usage", _PERMIT_USAGE)
+    return request_id, decision, message, session_id
+
+
+def _cmd_permit(args, json_mode):
+    request_id, decision, message, session_id = _parse_permit_args(args)
+    result = permit_request(
+        request_id, decision, message=message, session_id=session_id
+    )
+    if json_mode:
+        print(json.dumps({"ok": True, "settled": result["settled"]}))
+    elif result["settled"]:
+        print("permissão não está mais pendente; nada a fazer.")
+    else:
+        print(f"decisão enviada: {decision}.")
+    return 0
+
+
 def _report_error(error, json_mode):
     if json_mode:
         payload = {
@@ -2770,6 +3106,10 @@ def main(argv=None):
             return _cmd_status(rest, json_mode)
         if command == "off":
             return _cmd_off(rest, json_mode)
+        if command == "answer":
+            return _cmd_answer(rest, json_mode)
+        if command == "permit":
+            return _cmd_permit(rest, json_mode)
         raise PortalError("invalid_usage", f"subcomando desconhecido: `{command}`.")
     except PortalError as error:
         return _report_error(error, json_mode)

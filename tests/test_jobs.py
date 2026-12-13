@@ -4,6 +4,7 @@ from transport_base import (
     HOST_CLOCK,
     TransportTestCase,
     assistant_item,
+    child_session_item,
     idle_item,
 )
 
@@ -173,6 +174,40 @@ class JobsTest(TransportTestCase):
         self.assertEqual(result["idle"]["id"], "msg_idle")
         self.assertEqual(calls["count"], 1)
 
+    def test_preexisting_child_does_not_block_idle(self):
+        server = self.start()
+        state = self.connect(server)
+        self.add_empty_probes(server)
+        self.add_wait(server, lambda handler, body: (204, None))
+        self.add_messages(server, idle=idle_item("msg_idle", HOST_CLOCK + 100))
+        server.add_route(
+            "GET",
+            "/api/session",
+            lambda handler, body: (
+                200,
+                {"data": [child_session_item()], "cursor": {}},
+            ),
+        )
+        for field in ("permission", "form"):
+            server.add_route(
+                "GET",
+                f"/api/session/ses_child/{field}",
+                lambda handler, body: (200, {"data": []}),
+            )
+        server.add_route(
+            "GET",
+            "/api/session/active",
+            lambda handler, body: (
+                200,
+                {"data": {"ses_child": {"type": "running"}}},
+            ),
+        )
+
+        result, error, _ = self.run_wait(state, prompt_created_at=HOST_CLOCK)
+
+        self.assertIsNone(error)
+        self.assertEqual(result["idle"]["id"], "msg_idle")
+
     def test_active_sessions_only_returns_target_and_children(self):
         server = self.start()
         state = self.connect(server)
@@ -280,6 +315,7 @@ class JobsTest(TransportTestCase):
     def test_probe_503_degrades_like_missing_endpoint(self):
         server = self.start()
         state = self.prepare(server, probes=False)
+        self.add_empty_forms(server)
         for path in (
             "/api/experimental/job",
             "/api/session/ses_abc/inbox",
@@ -299,6 +335,7 @@ class JobsTest(TransportTestCase):
     def test_missing_probe_endpoints_warn_and_use_only_active_session(self):
         server = self.start()
         state = self.prepare(server, probes=False)
+        self.add_empty_forms(server)
 
         result, error, stderr = self.run_wait(state, prompt_created_at=HOST_CLOCK)
 
