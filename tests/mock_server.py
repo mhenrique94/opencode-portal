@@ -29,6 +29,7 @@ class MockPortalServer(ThreadingHTTPServer):
         super().__init__(server_address, MockPortalHandler)
         self.token = token
         self.requests = []
+        self.raw_paths = []
         self.routes = {}
         self.raw_routes = {}
         self.lock = threading.Lock()
@@ -41,9 +42,10 @@ class MockPortalServer(ThreadingHTTPServer):
     def add_raw_route(self, method, path, status, body, content_type="text/html"):
         self.raw_routes[(method.upper(), path)] = (status, body, content_type)
 
-    def record(self, method, path):
+    def record(self, method, path, raw_path):
         with self.lock:
             self.requests.append((method, path))
+            self.raw_paths.append(raw_path)
 
     def handle_error(self, request, client_address):
         error = sys.exc_info()[1]
@@ -64,7 +66,7 @@ class MockPortalHandler(BaseHTTPRequestHandler):
 
     def _dispatch(self, method):
         path = urlsplit(self.path).path
-        self.server.record(method, path)
+        self.server.record(method, path, self.path)
         if path.startswith("/auth/connect/"):
             code = path.rsplit("/", 1)[-1]
             self._send_json(200, {"token": self.server.token, "code": code})
