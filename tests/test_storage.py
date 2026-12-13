@@ -2,11 +2,14 @@ import json
 import os
 import stat
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
 from unittest import mock
+
+import fcntl
 
 from helpers import load_portal
 
@@ -73,6 +76,31 @@ class StorageTest(unittest.TestCase):
         with self.assertRaises(self.portal.PortalError) as ctx:
             self.portal.registry_get("fantasma")
         self.assertEqual(ctx.exception.kind, "unknown_alias")
+
+    def test_registry_upsert_waits_for_registry_lock(self):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = self.data_dir / ".registry.lock"
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        started = threading.Event()
+
+        def upsert():
+            started.set()
+            self.portal.registry_upsert("desktop", {"url": "https://desktop.example"})
+
+        thread = threading.Thread(target=upsert, daemon=True)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            thread.start()
+            self.assertTrue(started.wait(2))
+            thread.join(timeout=0.2)
+            self.assertTrue(thread.is_alive())
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertIn("desktop", self.portal.registry_load())
 
     def test_registry_token_file_is_derived_from_alias(self):
         self.assertEqual(

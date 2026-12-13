@@ -93,14 +93,15 @@ Com a skill `portal` instalada, o fluxo no chat é:
 5. Diga “desconecte” para encerrar e voltar ao comportamento local.
 
 Enquanto o transporte não estiver implementado, os passos acima são o contrato previsto;
-`oc-portal` ainda só responde a `--version`.
+`oc-portal list` e `oc-portal pair` já funcionam, e os demais subcomandos ainda estão em
+construção.
 
 ## Status
 
-Em construção. Hoje o repositório tem a licença MIT, este README, o esqueleto do
-`bin/oc-portal` (apenas `--version`), a skill `portal`, o comando `/portal`, testes
-iniciais e CI. Ainda faltam: subcomandos reais, instalação final, documentação de
-troubleshooting e validação de ponta a ponta.
+Em construção. Hoje o repositório tem a licença MIT, este README, o `bin/oc-portal` com
+`list`/`pair` e a base de storage/HTTP, a skill `portal`, o comando `/portal`, testes
+iniciais e CI. Ainda faltam: sessões, projetos, navegação de pastas, transporte, instalação
+final, documentação de troubleshooting e validação de ponta a ponta.
 
 ## Segurança
 
