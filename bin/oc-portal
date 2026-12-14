@@ -47,6 +47,8 @@ _USE_USAGE = (
 )
 _STATUS_USAGE = "uso: oc-portal status [--json]"
 _OFF_USAGE = "uso: oc-portal off [--json]"
+_SEND_USAGE = "uso: oc-portal send [--retry] [--json]"
+_COMMAND_USAGE = "uso: oc-portal command <name> [args...] [--json]"
 _ANSWER_USAGE = "uso: oc-portal answer <formID> [--session <id>] [--json]"
 _PERMIT_USAGE = (
     "uso: oc-portal permit <requestID> --decision once|always|reject "
@@ -72,6 +74,8 @@ USAGE = "\n".join(
                 _USE_USAGE,
                 _STATUS_USAGE,
                 _OFF_USAGE,
+                _SEND_USAGE,
+                _COMMAND_USAGE,
                 _ANSWER_USAGE,
                 _PERMIT_USAGE,
             )
@@ -591,6 +595,33 @@ def _load_json(path, default, error_message):
 
 
 @contextmanager
+def _chat_lock(key=None):
+    directory = _ensure_data_dir()
+    chat = key if isinstance(key, str) and key else state_key()
+    path = directory / f".state-{chat}.lock"
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        raise PortalError(
+            "invalid_state", "não foi possível abrir o lock do chat."
+        ) from None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            raise PortalError(
+                "invalid_state", "não foi possível obter o lock do chat."
+            ) from None
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
+@contextmanager
 def _registry_lock():
     directory = _ensure_data_dir()
     path = directory / ".registry.lock"
@@ -776,50 +807,248 @@ def _queue_load_for(key):
     return items
 
 
-def queue_load():
-    return _queue_load_for(state_key())
-
-
-def queue_save(items):
+def _queue_save_for(key, items):
+    path = _chat_file("pending", key)
     if not isinstance(items, list) or not all(
         isinstance(item, dict) for item in items
     ):
         raise PortalError("invalid_usage", "fila pendente inválida.")
     if not items:
-        queue_clear()
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise PortalError(
+                "invalid_state", "não foi possível limpar a fila pendente."
+            ) from None
         return
-    _atomic_write_json(queue_path(), {"items": items})
+    _atomic_write_json(path, {"items": items})
+
+
+def queue_load():
+    with _chat_lock():
+        return _queue_load_for(state_key())
+
+
+def queue_save(items):
+    with _chat_lock():
+        _queue_save_for(state_key(), items)
 
 
 def queue_append(item):
     if not isinstance(item, dict):
         raise PortalError("invalid_usage", "item da fila inválido.")
-    items = queue_load()
-    items.append(item)
-    queue_save(items)
+    with _chat_lock():
+        items = _queue_load_for(state_key())
+        items.append(item)
+        _queue_save_for(state_key(), items)
 
 
 def queue_remove(item_id):
     if not isinstance(item_id, str) or not item_id:
         raise PortalError("invalid_usage", "id do item da fila inválido.")
-    items = [item for item in queue_load() if item.get("id") != item_id]
-    queue_save(items)
+    with _chat_lock():
+        items = [
+            item
+            for item in _queue_load_for(state_key())
+            if item.get("id") != item_id
+        ]
+        _queue_save_for(state_key(), items)
 
 
 def queue_clear():
-    try:
-        queue_path().unlink()
-    except FileNotFoundError:
-        pass
-    except OSError:
-        raise PortalError(
-            "invalid_state", "não foi possível limpar a fila pendente."
-        ) from None
+    with _chat_lock():
+        _queue_save_for(state_key(), [])
 
 
 def queue_first():
-    items = queue_load()
+    with _chat_lock():
+        items = _queue_load_for(state_key())
     return items[0] if items else None
+
+
+_QUEUE_ACTIVE_STATUSES = ("in_flight", "queued")
+_QUEUE_KINDS = ("prompt", "command")
+_STATE_CHANGED_MESSAGE = (
+    "o estado ativo mudou durante o envio; nada foi regravado."
+)
+_NOT_CONNECTED_MESSAGE = (
+    "o estado ativo foi removido durante o envio; nada a fazer."
+)
+
+
+def _state_fingerprint(state):
+    return (
+        state.get("alias"),
+        state.get("sessionID"),
+        state.get("url"),
+        state.get("connectedAt"),
+    )
+
+
+def _state_change_error(state):
+    if not state_path().exists():
+        return PortalError("not_connected", _NOT_CONNECTED_MESSAGE)
+    try:
+        current = state_load()
+    except PortalError:
+        current = {}
+    if not _is_valid_active_state(current) or _state_fingerprint(
+        current
+    ) != _state_fingerprint(state):
+        return PortalError("state_changed", _STATE_CHANGED_MESSAGE)
+    return None
+
+
+def _require_state_unchanged(state):
+    error = _state_change_error(state)
+    if error is not None:
+        raise error
+
+
+def _queue_active_items(items):
+    return [
+        item
+        for item in items
+        if item.get("kind") in _QUEUE_KINDS
+        and item.get("status") in _QUEUE_ACTIVE_STATUSES
+    ]
+
+
+def _queue_has_active():
+    with _chat_lock():
+        items = _queue_load_for(state_key())
+    return bool(_queue_active_items(items))
+
+
+def _queue_item_exists(item_id):
+    with _chat_lock():
+        items = _queue_load_for(state_key())
+    return any(item.get("id") == item_id for item in items)
+
+
+def _queue_add_item(state, kind, item_id, text_hash, *, extra=None):
+    item = {
+        "kind": kind,
+        "id": item_id,
+        "sessionID": state["sessionID"],
+        "textHash": text_hash,
+        "startedAt": _now_iso(),
+        "localStartedAtMs": int(time.time() * 1000),
+    }
+    if extra:
+        item.update(extra)
+    with _chat_lock():
+        error = _state_change_error(state)
+        if error is not None:
+            raise error
+        items = _queue_load_for(state_key())
+        active = _queue_active_items(items)
+        item["status"] = "queued" if active else "in_flight"
+        items.append(item)
+        _queue_save_for(state_key(), items)
+    return item["status"]
+
+
+def _queue_claim(state, item_id, ready, *, announce=False):
+    announced = False
+    while True:
+        _require_state_unchanged(state)
+        with _chat_lock():
+            items = _queue_load_for(state_key())
+            target = next(
+                (item for item in items if item.get("id") == item_id), None
+            )
+            if target is None:
+                error = _state_change_error(state)
+                if error is not None:
+                    raise error
+                raise PortalError("state_changed", _STATE_CHANGED_MESSAGE)
+            if ready(items, target):
+                if target.get("status") != "in_flight":
+                    target["status"] = "in_flight"
+                    _queue_save_for(state_key(), items)
+                return target
+        if announce and not announced:
+            print("na fila…", file=sys.stderr)
+            announced = True
+        time.sleep(_POLL_INTERVAL)
+
+
+def _queue_promote(state, item_id):
+    def ready(items, target):
+        return not any(
+            item is not target and item.get("status") == "in_flight"
+            for item in _queue_active_items(items)
+        )
+
+    return _queue_claim(state, item_id, ready, announce=True)
+
+
+def _queue_wait_turn(state, item_id):
+    def ready(items, target):
+        active = _queue_active_items(items)
+        return bool(active) and active[0] is target
+
+    return _queue_claim(state, item_id, ready)
+
+
+def _enqueue_item(state, kind, item_id, text_hash, *, extra=None):
+    active_before = _queue_has_active()
+    precheck_session(state, check_busy=not active_before)
+    status = _queue_add_item(state, kind, item_id, text_hash, extra=extra)
+    if status != "queued":
+        return
+    print("na fila…", file=sys.stderr)
+    try:
+        _queue_wait_turn(state, item_id)
+        precheck_session(state)
+    except PortalError as error:
+        if error.kind in ("question", "permission_required"):
+            queue_remove(item_id)
+        elif error.kind not in ("state_changed", "not_connected"):
+            _queue_mark_failed(item_id)
+        raise
+
+
+def _queue_update_or_state_error(item_id, state, **fields):
+    with _chat_lock():
+        items = _queue_load_for(state_key())
+        for item in items:
+            if item.get("id") == item_id:
+                item.update(fields)
+                _queue_save_for(state_key(), items)
+                return item
+    error = _state_change_error(state)
+    if error is None:
+        error = PortalError("state_changed", _STATE_CHANGED_MESSAGE)
+    raise error
+
+
+def _queue_mark_failed(item_id):
+    with _chat_lock():
+        items = _queue_load_for(state_key())
+        for item in items:
+            if item.get("id") == item_id and item.get("status") != "failed":
+                item["status"] = "failed"
+                _queue_save_for(state_key(), items)
+                return
+
+
+def _settle_queue_item(item_id, error):
+    if error.kind in ("prompt_conflict", "command_not_found"):
+        queue_remove(item_id)
+        return
+    if error.kind in ("state_changed", "not_connected"):
+        return
+    _queue_mark_failed(item_id)
+
+
+def _require_send_state(state, item_id=None):
+    _require_state_unchanged(state)
+    if item_id is not None and not _queue_item_exists(item_id):
+        raise PortalError("state_changed", _STATE_CHANGED_MESSAGE)
 
 
 def gen_session_id():
@@ -828,6 +1057,10 @@ def gen_session_id():
 
 def gen_message_id():
     return "msg_" + uuid.uuid4().hex
+
+
+def gen_command_id():
+    return "cmd_" + uuid.uuid4().hex
 
 
 def _open_request(request, timeout):
@@ -1338,6 +1571,20 @@ def _require_active_state(state):
         )
 
 
+def _require_connected_state(state):
+    if _is_valid_active_state(state):
+        return
+    if not state_path().exists():
+        raise PortalError(
+            "not_connected",
+            "sem conexão ativa; use `oc-portal use <alias> <sessionID>` "
+            "para conectar.",
+        )
+    raise PortalError(
+        "invalid_state", "estado ativo inválido; use `oc-portal off` para limpar."
+    )
+
+
 def _payload_list(payload, route):
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
@@ -1762,16 +2009,85 @@ def precheck_session(state, session_id=None, auto=None, check_busy=True):
     return None
 
 
-def _queue_update(item_id, **fields):
-    items = queue_load()
-    for item in items:
-        if item.get("id") == item_id:
-            item.update(fields)
-            queue_save(items)
-            return item
-    raise PortalError(
-        "invalid_state", "item da fila não encontrado; use `oc-portal off` para limpar."
+def admit_prompt(state, text, retry=False):
+    if not isinstance(text, str) or not text.strip():
+        raise PortalError(
+            "invalid_usage", "mensagem vazia; envie algo para o host."
+        )
+    _require_active_state(state)
+    text_hash = _sha256_text(text)
+    retry_item = (
+        _prompt_retry_item(text_hash, state["sessionID"]) if retry else None
     )
+    if retry and retry_item is None:
+        raise PortalError(
+            "invalid_usage",
+            "--retry sem item de prompt correspondente; envie sem --retry.",
+        )
+
+    if retry_item is not None:
+        message_id = retry_item["id"]
+        try:
+            _queue_promote(state, message_id)
+            precheck_session(state)
+        except PortalError as error:
+            _settle_queue_item(message_id, error)
+            raise
+    else:
+        message_id = gen_message_id()
+        _enqueue_item(state, "prompt", message_id, text_hash)
+
+    try:
+        _require_state_unchanged(state)
+        session_id = state["sessionID"]
+        retry_baseline = retry_item.get("baselineID") if retry_item else None
+        if isinstance(retry_baseline, str) and retry_baseline:
+            baseline_id = retry_baseline
+        elif retry_item is not None:
+            before = retry_item.get("promptCreatedAt")
+            before_ms = (
+                before
+                if isinstance(before, (int, float))
+                and not isinstance(before, bool)
+                else None
+            )
+            baseline_id = _baseline_assistant_id(
+                state, session_id, before_ms=before_ms
+            )
+        else:
+            baseline_id = _baseline_assistant_id(state, session_id)
+
+        title = state.get("title") or "(sem título)"
+        print(f"processando… ({state['alias']} / {title})", file=sys.stderr)
+        item = _queue_update_or_state_error(
+            message_id,
+            state,
+            status="in_flight",
+            baselineID=baseline_id,
+        )
+        admitted = transport_prompt(state, session_id, text, message_id)
+        prompt_created = item.get("promptCreatedAt") or admitted["created_at"]
+        baseline = item.get("baselineID")
+        if not isinstance(baseline, str) or not baseline:
+            baseline = baseline_id
+        updated = _queue_update_or_state_error(
+            message_id,
+            state,
+            status="in_flight",
+            baselineID=baseline,
+            promptCreatedAt=prompt_created,
+            startedAtMs=prompt_created,
+        )
+    except PortalError as error:
+        _settle_queue_item(message_id, error)
+        raise
+    return {
+        "id": message_id,
+        "sessionID": session_id,
+        "baselineID": updated.get("baselineID"),
+        "promptCreatedAt": updated.get("promptCreatedAt"),
+        "admitted": admitted,
+    }
 
 
 def _baseline_assistant_id(state, session_id, before_ms=None):
@@ -1797,6 +2113,54 @@ def _baseline_assistant_id(state, session_id, before_ms=None):
                 continue
             if created >= before_ms:
                 continue
+        message_id = item.get("id")
+        return message_id if isinstance(message_id, str) and message_id else None
+    return None
+
+
+def _baseline_assistant(state, session_id):
+    path = (
+        f"/api/session/{session_id}/message?"
+        + urlencode({"type": "assistant", "order": "desc", "limit": 1})
+    )
+    payload = _transport_json(
+        state,
+        "GET",
+        path,
+        action="consultar o baseline no host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    data = _payload_list(payload, "/api/session/{id}/message")
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        message_id = item.get("id")
+        created = _nested_dict(item, "time").get("created")
+        return (
+            message_id if isinstance(message_id, str) and message_id else None,
+            created
+            if isinstance(created, (int, float)) and not isinstance(created, bool)
+            else None,
+        )
+    return None, None
+
+
+def _baseline_idle_id(state, session_id):
+    path = (
+        f"/api/session/{session_id}/message?"
+        + urlencode({"type": "idle", "order": "desc", "limit": 1})
+    )
+    payload = _transport_json(
+        state,
+        "GET",
+        path,
+        action="consultar o baseline de idle no host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    data = _payload_list(payload, "/api/session/{id}/message (idle)")
+    for item in data:
+        if not isinstance(item, dict):
+            continue
         message_id = item.get("id")
         return message_id if isinstance(message_id, str) and message_id else None
     return None
@@ -1834,7 +2198,40 @@ def transport_prompt(state, session_id, text, message_id):
     }
 
 
+def transport_command(state, session_id, name, text):
+    path = f"/api/session/{session_id}/command"
+    try:
+        status, body = _transport_call(
+            state,
+            "POST",
+            path,
+            {"name": name, "text": text},
+            action="enviar o comando ao host",
+            timeout=_TRANSPORT_TIMEOUT,
+        )
+    except PortalError as error:
+        if error.kind == "timeout":
+            raise PortalError(
+                "timeout",
+                "timeout ao enviar o comando ao host; o comando pode ter sido "
+                "executado, não repita automaticamente.",
+            ) from None
+        raise
+    if status == 404:
+        detail = _error_message(body)
+        suffix = f" ({detail})" if detail else ""
+        raise PortalError(
+            "command_not_found",
+            f"o comando `{name}` não existe no host{suffix}; "
+            "envie a tarefa como prompt natural.",
+            404,
+        )
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+
+
 def _prompt_retry_item(text_hash, session_id):
+    failed = []
     for item in queue_load():
         if item.get("kind") != "prompt":
             continue
@@ -1846,103 +2243,10 @@ def _prompt_retry_item(text_hash, session_id):
             continue
         if not isinstance(item.get("id"), str) or not item["id"]:
             continue
-        return item
-    return None
-
-
-def admit_prompt(state, text, retry=False):
-    if not isinstance(text, str) or not text.strip():
-        raise PortalError(
-            "invalid_usage", "mensagem vazia; envie algo para o host."
-        )
-    _require_active_state(state)
-    text_hash = _sha256_text(text)
-    retry_item = (
-        _prompt_retry_item(text_hash, state["sessionID"]) if retry else None
-    )
-    if retry and retry_item is None:
-        raise PortalError(
-            "invalid_usage",
-            "--retry sem item de prompt correspondente; envie sem --retry.",
-        )
-
-    existing = queue_load()
-    if retry_item is None and existing:
-        precheck_session(state, check_busy=False)
-        message_id = gen_message_id()
-        queue_append(
-            {
-                "kind": "prompt",
-                "id": message_id,
-                "sessionID": state["sessionID"],
-                "textHash": text_hash,
-                "status": "queued",
-                "startedAt": _now_iso(),
-                "localStartedAtMs": int(time.time() * 1000),
-            }
-        )
-        print("na fila…", file=sys.stderr)
-        return {"id": message_id, "sessionID": state["sessionID"], "queued": True}
-
-    precheck_session(state)
-    session_id = state["sessionID"]
-    retry_baseline = retry_item.get("baselineID") if retry_item else None
-    if isinstance(retry_baseline, str) and retry_baseline:
-        baseline_id = retry_baseline
-    elif retry_item is not None:
-        before = retry_item.get("promptCreatedAt")
-        before_ms = (
-            before
-            if isinstance(before, (int, float)) and not isinstance(before, bool)
-            else None
-        )
-        baseline_id = _baseline_assistant_id(state, session_id, before_ms=before_ms)
-    else:
-        baseline_id = _baseline_assistant_id(state, session_id)
-    if retry_item is None:
-        message_id = gen_message_id()
-        item = {
-            "kind": "prompt",
-            "id": message_id,
-            "sessionID": session_id,
-            "textHash": text_hash,
-            "status": "in_flight",
-            "baselineID": baseline_id,
-            "startedAt": _now_iso(),
-            "localStartedAtMs": int(time.time() * 1000),
-        }
-        queue_append(item)
-    else:
-        message_id = retry_item["id"]
-        item = retry_item
-
-    title = state.get("title") or "(sem título)"
-    print(f"processando… ({state['alias']} / {title})", file=sys.stderr)
-    try:
-        admitted = transport_prompt(state, session_id, text, message_id)
-    except PortalError as error:
-        if error.kind == "prompt_conflict":
-            queue_remove(message_id)
-        raise
-
-    prompt_created = item.get("promptCreatedAt") or admitted["created_at"]
-    baseline = item.get("baselineID")
-    if not isinstance(baseline, str) or not baseline:
-        baseline = baseline_id
-    updated = _queue_update(
-        message_id,
-        status="in_flight",
-        baselineID=baseline,
-        promptCreatedAt=prompt_created,
-        startedAtMs=prompt_created,
-    )
-    return {
-        "id": message_id,
-        "sessionID": session_id,
-        "baselineID": updated.get("baselineID"),
-        "promptCreatedAt": updated.get("promptCreatedAt"),
-        "admitted": admitted,
-    }
+        if item.get("status") == "in_flight":
+            return item
+        failed.append(item)
+    return failed[-1] if failed else None
 
 
 def _wait_once(state, session_id):
@@ -1984,7 +2288,12 @@ def _session_idle_now(state, session_id):
 
 
 def wait_for_completion(
-    state, session_id, prompt_created_at=None, baseline_idle_id=None
+    state,
+    session_id,
+    prompt_created_at=None,
+    baseline_idle_id=None,
+    *,
+    pending_id=None,
 ):
     _require_active_state(state)
     unavailable = set()
@@ -1993,6 +2302,7 @@ def wait_for_completion(
     job_children = set()
     use_wait = True
     while True:
+        _require_send_state(state, pending_id)
         if use_wait:
             outcome = _wait_once(state, session_id)
             if outcome is _WAIT_TIMEOUT:
@@ -2030,28 +2340,110 @@ def wait_for_completion(
 
 def send_prompt(state, text, retry=False):
     admission = admit_prompt(state, text, retry=retry)
-    if admission.get("queued"):
-        return {"queued": True, "id": admission["id"]}
     session_id = admission["sessionID"]
     prompt_created = admission["promptCreatedAt"]
     baseline = admission["baselineID"]
-    completion = wait_for_completion(state, session_id, prompt_created)
-    idle = completion["idle"]
-    idle_created = _nested_dict(idle, "time").get("created")
-    idle_created_at = (
-        idle_created
-        if isinstance(idle_created, (int, float)) and not isinstance(idle_created, bool)
-        else None
-    )
-    text_out, _ = last_assistant_text(
-        session_id,
-        baseline,
-        prompt_created,
-        idle_created_at=idle_created_at,
-        state=state,
-    )
-    queue_remove(admission["id"])
-    return {"text": text_out, "background": completion["background"]}
+    try:
+        completion = wait_for_completion(
+            state,
+            session_id,
+            prompt_created,
+            pending_id=admission["id"],
+        )
+        idle = completion["idle"]
+        idle_created = _nested_dict(idle, "time").get("created")
+        idle_created_at = (
+            idle_created
+            if isinstance(idle_created, (int, float))
+            and not isinstance(idle_created, bool)
+            else None
+        )
+        text_out, _ = last_assistant_text(
+            session_id,
+            baseline,
+            prompt_created,
+            idle_created_at=idle_created_at,
+            state=state,
+        )
+        queue_remove(admission["id"])
+        return {"text": text_out, "background": completion["background"]}
+    except PortalError as error:
+        _settle_queue_item(admission["id"], error)
+        raise
+
+
+def admit_command(state, name, text):
+    validate_command_name(name)
+    _require_active_state(state)
+    if not isinstance(text, str):
+        raise PortalError("invalid_usage", "argumentos do comando inválidos.")
+    item_id = gen_command_id()
+    text_hash = _sha256_text(f"{name}\n{text}")
+    _enqueue_item(state, "command", item_id, text_hash, extra={"name": name})
+    try:
+        _require_state_unchanged(state)
+        session_id = state["sessionID"]
+        baseline_idle = _baseline_idle_id(state, session_id)
+        baseline_id, baseline_created = _baseline_assistant(state, session_id)
+        title = state.get("title") or "(sem título)"
+        print(f"processando… ({state['alias']} / {title})", file=sys.stderr)
+        _queue_update_or_state_error(
+            item_id,
+            state,
+            baselineIdleID=baseline_idle,
+            baselineID=baseline_id,
+            baselineCreatedAt=baseline_created,
+        )
+        transport_command(state, session_id, name, text)
+    except PortalError as error:
+        _settle_queue_item(item_id, error)
+        raise
+    return {
+        "id": item_id,
+        "sessionID": session_id,
+        "baselineIdleID": baseline_idle,
+        "baselineID": baseline_id,
+        "baselineCreatedAt": baseline_created,
+    }
+
+
+def send_command(state, name, text):
+    admission = admit_command(state, name, text)
+    session_id = admission["sessionID"]
+    try:
+        completion = wait_for_completion(
+            state,
+            session_id,
+            admission["baselineCreatedAt"],
+            admission["baselineIdleID"],
+            pending_id=admission["id"],
+        )
+        idle = completion["idle"]
+        idle_created = _nested_dict(idle, "time").get("created")
+        idle_created_at = (
+            idle_created
+            if isinstance(idle_created, (int, float))
+            and not isinstance(idle_created, bool)
+            else None
+        )
+        text_out, _ = last_assistant_text(
+            session_id,
+            admission["baselineID"],
+            admission["baselineCreatedAt"],
+            idle_created_at=idle_created_at,
+            state=state,
+        )
+        queue_remove(admission["id"])
+        return {"text": text_out, "background": completion["background"]}
+    except PortalError as error:
+        _settle_queue_item(admission["id"], error)
+        if error.kind == "timeout" and "pode ter sido executado" not in error.message:
+            raise PortalError(
+                "timeout",
+                f"{error.message} O comando pode ter sido executado; "
+                "não repita automaticamente.",
+            ) from None
+        raise
 
 
 def _structured_error_message(value):
@@ -2537,19 +2929,20 @@ def _write_active_state(alias, entry, summary):
     token_file = entry.get("token")
     if not isinstance(token_file, str) or not token_file:
         token_file = f"{alias}.token"
-    queue_clear()
-    state_write(
-        {
-            "alias": alias,
-            "url": url,
-            "tokenFile": token_file,
-            "sessionID": summary["sessionID"],
-            "title": summary["title"],
-            "directory": summary["directory"],
-            "auto": summary["auto"],
-            "connectedAt": _now_iso(),
-        }
-    )
+    with _chat_lock():
+        _queue_save_for(state_key(), [])
+        state_write(
+            {
+                "alias": alias,
+                "url": url,
+                "tokenFile": token_file,
+                "sessionID": summary["sessionID"],
+                "title": summary["title"],
+                "directory": summary["directory"],
+                "auto": summary["auto"],
+                "connectedAt": _now_iso(),
+            }
+        )
     return summary
 
 
@@ -2913,12 +3306,60 @@ def _cmd_off(args, json_mode):
     if args:
         raise PortalError("invalid_usage", _OFF_USAGE)
     state_key()
-    queue_clear()
-    state_remove()
+    with _chat_lock():
+        _queue_save_for(state_key(), [])
+        state_remove()
     if json_mode:
         print(json.dumps({"ok": True, "active": False}))
     else:
         print("desconectado.")
+    return 0
+
+
+def _parse_send_args(args):
+    retry = False
+    for arg in args:
+        if arg == "--retry":
+            if retry:
+                raise PortalError("invalid_usage", _SEND_USAGE)
+            retry = True
+        else:
+            raise PortalError("invalid_usage", _SEND_USAGE)
+    return retry
+
+
+def _cmd_send(args, json_mode):
+    retry = _parse_send_args(args)
+    text = sys.stdin.read()
+    state = state_load()
+    _require_connected_state(state)
+    result = send_prompt(state, text, retry=retry)
+    if json_mode:
+        payload = {"ok": True, "text": result["text"]}
+        if result.get("background"):
+            payload["background"] = result["background"]
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(result["text"])
+    return 0
+
+
+def _cmd_command(args, json_mode):
+    if not args:
+        raise PortalError("invalid_usage", _COMMAND_USAGE)
+    name = args[0]
+    text = " ".join(args[1:])
+    validate_command_name(name)
+    state = state_load()
+    _require_connected_state(state)
+    result = send_command(state, name, text)
+    if json_mode:
+        payload = {"ok": True, "text": result["text"]}
+        if result.get("background"):
+            payload["background"] = result["background"]
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(result["text"])
     return 0
 
 
@@ -3101,6 +3542,10 @@ def main(argv=None):
             return _cmd_status(rest, json_mode)
         if command == "off":
             return _cmd_off(rest, json_mode)
+        if command == "send":
+            return _cmd_send(rest, json_mode)
+        if command == "command":
+            return _cmd_command(rest, json_mode)
         if command == "answer":
             return _cmd_answer(rest, json_mode)
         if command == "permit":
