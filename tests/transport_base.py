@@ -204,7 +204,7 @@ class TransportTestCase(PortalCliTestCase):
 
         server.add_route("GET", "/api/session/ses_abc/message", handler)
 
-    def add_prompt(self, server, status=200, payload=None):
+    def add_prompt(self, server, status=200, payload=None, *, created=HOST_CLOCK):
         seen = {}
 
         def handler(request, body):
@@ -215,7 +215,7 @@ class TransportTestCase(PortalCliTestCase):
                 "data": {
                     "id": "msg_canonical",
                     "sessionID": "ses_abc",
-                    "time": {"created": HOST_CLOCK},
+                    "time": {"created": created},
                     "type": "user",
                     "payload": {"text": seen["body"]["text"]},
                     "delivery": "steer",
@@ -257,6 +257,14 @@ class TransportTestCase(PortalCliTestCase):
 
         server.add_route("POST", path, handler)
         return seen
+
+    def assert_token_not_leaked(self, out, err):
+        self.assertNotIn(FIXTURE_TOKEN, out + err)
+
+    def run_cli_without_leak(self, argv, stdin_text=""):
+        code, out, err = self.run_cli(argv, stdin_text)
+        self.assert_token_not_leaked(out, err)
+        return code, out, err
 
     def _run(self, func, *args, **kwargs):
         stderr = StringIO()
