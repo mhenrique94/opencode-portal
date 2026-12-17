@@ -1,0 +1,12 @@
+{
+  "location": {
+    "directory": "C:\\Users\\user"
+  },
+  "data": [
+    {"path": "Documents/", "type": "directory"},
+    {"path": "My Projects/", "type": "directory"},
+    {"path": "C:/Users/user/Projetos Ativos/", "type": "directory"},
+    {"path": "E:\\GameZ\\GTA VI/", "type": "directory"},
+    {"path": "notes.txt", "type": "file"}
+  ]
+}

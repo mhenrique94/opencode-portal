@@ -1,0 +1,11 @@
+{
+  "location": {
+    "directory": "\\\\nas\\projects\\Ativos"
+  },
+  "data": [
+    {"path": "relatório 2026/", "type": "directory"},
+    {"path": "\\\\nas\\arquivos\\Pasta Compartilhada\\", "type": "directory"},
+    {"path": "//nas/arquivos/Outra Pasta/", "type": "directory"},
+    {"path": "arquivo.txt", "type": "file"}
+  ]
+}

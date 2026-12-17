@@ -54,6 +54,9 @@ _PERMIT_USAGE = (
     "uso: oc-portal permit <requestID> --decision once|always|reject "
     "[--message M] [--session <id>] [--json]"
 )
+_DOCTOR_USAGE = "uso: oc-portal doctor <alias> [--dir <path>] [--json]"
+_PORTAL_ENTRY_NAME = "portal"
+_PORTAL_KINDS = ("commands", "skills")
 _SESSIONS_DEFAULT_LIMIT = 20
 _SESSIONS_MAX_LIMIT = 100
 _PERMIT_DECISIONS = ("once", "always", "reject")
@@ -78,6 +81,7 @@ USAGE = "\n".join(
                 _COMMAND_USAGE,
                 _ANSWER_USAGE,
                 _PERMIT_USAGE,
+                _DOCTOR_USAGE,
             )
         ),
         "",
@@ -2838,6 +2842,172 @@ def _print_projects(projects, json_mode):
             print(project["canonical"])
 
 
+def _skill_frontmatter_name(path):
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    lines = text.lstrip("\ufeff").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.strip() in ("---", "..."):
+            break
+        if not line or line[0].isspace() or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        if key.strip() != "name":
+            continue
+        value = value.strip()
+        if (
+            len(value) >= 2
+            and value[0] == value[-1]
+            and value[0] in ("'", '"')
+        ):
+            value = value[1:-1].strip()
+        return value or None
+    return None
+
+
+def _local_portal_entries():
+    config = Path.home() / ".config" / "opencode"
+    commands = set()
+    commands_dir = config / "commands"
+    if commands_dir.is_dir():
+        for path in commands_dir.glob("*.md"):
+            if not path.is_file():
+                continue
+            name = path.name[:-3]
+            if name and name != _PORTAL_ENTRY_NAME:
+                commands.add(name)
+    skills = set()
+    skills_dir = config / "skills"
+    if skills_dir.is_dir():
+        for entry in skills_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            skill_file = entry / "SKILL.md"
+            if not skill_file.is_file():
+                continue
+            name = _skill_frontmatter_name(skill_file)
+            if name and name != _PORTAL_ENTRY_NAME:
+                skills.add(name)
+    return {"commands": sorted(commands), "skills": sorted(skills)}
+
+
+def _optional_active_entry():
+    key = _optional_state_key()
+    if key is None:
+        return None
+    if not _chat_file("active", key).exists():
+        return None
+    data = _state_load_for(key)
+    if not _is_valid_active_state(data):
+        raise PortalError(
+            "invalid_state",
+            "estado ativo inválido; use `oc-portal off` para limpar.",
+        )
+    return key, data
+
+
+def _doctor_get(alias, state, path):
+    if state is not None and state.get("alias") == alias:
+        return _transport_json(
+            state, "GET", path, action="consultar o host"
+        )
+    return _remote_json(alias, path)
+
+
+def _host_portal_names(alias, state, route, directory):
+    path = route
+    if directory is not None:
+        path += "?" + urlencode({"location[directory]": directory})
+    payload = _doctor_get(alias, state, path)
+    data = _payload_list(payload, route)
+    names = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if isinstance(name, str) and name and name != _PORTAL_ENTRY_NAME:
+            names.add(name)
+    return sorted(names)
+
+
+def doctor(alias, directory=None):
+    validate_alias(alias)
+    if directory is not None:
+        validate_host_path(directory)
+        directory = _normalize_path(directory)
+    state = None
+    active_entry = _optional_active_entry()
+    if active_entry is not None:
+        _, active = active_entry
+        if active.get("alias") == alias:
+            state = active
+            if directory is None:
+                directory = active["directory"]
+    commands = _host_portal_names(alias, state, "/api/command", directory)
+    skills = _host_portal_names(alias, state, "/api/skill", directory)
+    info = _doctor_get(alias, state, "/api/info")
+    if not isinstance(info, dict):
+        raise PortalError("remote_error", "resposta inválida de /api/info.")
+    version = info.get("version")
+    host_version = version if isinstance(version, str) and version else None
+    local = _local_portal_entries()
+    host = {"commands": commands, "skills": skills}
+    return {
+        "alias": alias,
+        "directory": directory,
+        "hostVersion": host_version,
+        "local": local,
+        "host": host,
+        "missingOnHost": {
+            kind: sorted(set(local[kind]) - set(host[kind]))
+            for kind in _PORTAL_KINDS
+        },
+        "onlyOnHost": {
+            kind: sorted(set(host[kind]) - set(local[kind]))
+            for kind in _PORTAL_KINDS
+        },
+    }
+
+
+def _format_portal_names(names):
+    return ", ".join(names) if names else "(nenhum)"
+
+
+def _print_doctor(result, json_mode):
+    if json_mode:
+        print(json.dumps({"ok": True, **result}, ensure_ascii=False))
+        return
+    print(f"doctor: {result['alias']}")
+    version = result["hostVersion"] or "desconhecida"
+    print(f"versão do host: {version}")
+    directory = result["directory"]
+    if directory is None:
+        print("diretório: global (sem location)")
+    else:
+        print(f"diretório: {directory}")
+    labels = {"commands": "comandos", "skills": "skills"}
+    for kind in _PORTAL_KINDS:
+        label = labels[kind]
+        print(f"{label} locais: {_format_portal_names(result['local'][kind])}")
+        print(f"{label} no host: {_format_portal_names(result['host'][kind])}")
+        print(
+            f"{label} que faltam no host: "
+            f"{_format_portal_names(result['missingOnHost'][kind])}"
+        )
+        print(
+            f"{label} que só existem no host: "
+            f"{_format_portal_names(result['onlyOnHost'][kind])}"
+        )
+    print(
+        "comparação por nome; scripts e dependências de comandos não são "
+        "verificados."
+    )
+
+
 def _resolve_host_path(base, path):
     if is_absolute_host_path(path):
         return _normalize_path(path)
@@ -3115,16 +3285,10 @@ def _print_use(result, json_mode):
 
 
 def status_snapshot():
-    key = _optional_state_key()
-    if key is None:
+    entry = _optional_active_entry()
+    if entry is None:
         return None
-    if not _chat_file("active", key).exists():
-        return None
-    data = _state_load_for(key)
-    if not _is_valid_active_state(data):
-        raise PortalError(
-            "invalid_state", "estado ativo inválido; use `oc-portal off` para limpar."
-        )
+    key, data = entry
     items = _queue_load_for(key)
     in_flight = bool(items) and items[0].get("status") == "in_flight"
     queued = sum(1 for item in items if item.get("status") == "queued")
@@ -3503,6 +3667,35 @@ def _cmd_permit(args, json_mode):
     return 0
 
 
+def _parse_doctor_args(args):
+    alias = None
+    directory = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--dir":
+            index += 1
+            if index >= len(args) or directory is not None:
+                raise PortalError("invalid_usage", _DOCTOR_USAGE)
+            directory = args[index]
+        elif _is_flag(arg):
+            raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
+        elif alias is None:
+            alias = arg
+        else:
+            raise PortalError("invalid_usage", _DOCTOR_USAGE)
+        index += 1
+    if alias is None:
+        raise PortalError("invalid_usage", _DOCTOR_USAGE)
+    return alias, directory
+
+
+def _cmd_doctor(args, json_mode):
+    alias, directory = _parse_doctor_args(args)
+    _print_doctor(doctor(alias, directory), json_mode)
+    return 0
+
+
 def _report_error(error, json_mode):
     if json_mode:
         payload = {
@@ -3588,6 +3781,8 @@ def main(argv=None):
             return _cmd_answer(rest, json_mode)
         if command == "permit":
             return _cmd_permit(rest, json_mode)
+        if command == "doctor":
+            return _cmd_doctor(rest, json_mode)
         raise PortalError("invalid_usage", f"subcomando desconhecido: `{command}`.")
     except PortalError as error:
         return _report_error(error, json_mode)
