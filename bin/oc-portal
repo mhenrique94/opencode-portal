@@ -624,21 +624,16 @@ def _load_json(path, default, error_message):
 
 
 @contextmanager
-def _chat_lock(key=None):
-    directory = _ensure_data_dir()
-    chat = key if isinstance(key, str) and key else state_key()
-    path = directory / f".state-{chat}.lock"
+def _file_lock(path, open_message, lock_message):
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
-        raise PortalError(
-            "invalid_state", "não foi possível abrir o lock do chat."
-        ) from None
+        raise PortalError("invalid_state", open_message) from None
     try:
         _secure_lock_fd(
             fd,
-            "lock do chat com permissões inseguras; não foi possível corrigir "
-            "para 0600.",
+            "arquivo de lock com permissões inseguras; não foi possível "
+            "corrigir para 0600.",
         )
     except PortalError:
         os.close(fd)
@@ -647,9 +642,7 @@ def _chat_lock(key=None):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
         except OSError:
-            raise PortalError(
-                "invalid_state", "não foi possível obter o lock do chat."
-            ) from None
+            raise PortalError("invalid_state", lock_message) from None
         yield
     finally:
         try:
@@ -660,38 +653,28 @@ def _chat_lock(key=None):
 
 
 @contextmanager
+def _chat_lock(key=None):
+    directory = _ensure_data_dir()
+    chat = key if isinstance(key, str) and key else state_key()
+    path = directory / f".state-{chat}.lock"
+    with _file_lock(
+        path,
+        "não foi possível abrir o lock do chat.",
+        "não foi possível obter o lock do chat.",
+    ):
+        yield
+
+
+@contextmanager
 def _registry_lock():
     directory = _ensure_data_dir()
     path = directory / ".registry.lock"
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError:
-        raise PortalError(
-            "invalid_state", "não foi possível abrir o lock do registro."
-        ) from None
-    try:
-        _secure_lock_fd(
-            fd,
-            "lock do registro com permissões inseguras; não foi possível "
-            "corrigir para 0600.",
-        )
-    except PortalError:
-        os.close(fd)
-        raise
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        except OSError:
-            raise PortalError(
-                "invalid_state", "não foi possível bloquear o registro."
-            ) from None
+    with _file_lock(
+        path,
+        "não foi possível abrir o lock do registro.",
+        "não foi possível bloquear o registro.",
+    ):
         yield
-    finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        os.close(fd)
 
 
 def registry_load():
