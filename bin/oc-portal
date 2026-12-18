@@ -3360,9 +3360,19 @@ def _parse_pair_args(args):
     return alias, url
 
 
+def _read_pair_stdin():
+    try:
+        return sys.stdin.read()
+    except UnicodeDecodeError:
+        raise PortalError(
+            "invalid_usage",
+            "imagem/PNG não é decodificada; cole o link ou QR do `opencode pair`.",
+        ) from None
+
+
 def _cmd_pair(args, json_mode):
     alias, url = _parse_pair_args(args)
-    text = sys.stdin.read()
+    text = _read_pair_stdin()
     if url is None:
         entry = pair_link(alias, text)
     else:
