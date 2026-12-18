@@ -3349,6 +3349,13 @@ def _cmd_list(args, json_mode):
     return 0
 
 
+def _take_option_value(args, index, current, usage):
+    index += 1
+    if index >= len(args) or current is not None:
+        raise PortalError("invalid_usage", usage)
+    return args[index], index
+
+
 def _parse_pair_args(args):
     alias = None
     url = None
@@ -3356,10 +3363,7 @@ def _parse_pair_args(args):
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--url":
-            index += 1
-            if index >= len(args) or url is not None:
-                raise PortalError("invalid_usage", _PAIR_USAGE)
-            url = args[index]
+            url, index = _take_option_value(args, index, url, _PAIR_USAGE)
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:
@@ -3396,20 +3400,21 @@ def _cmd_pair(args, json_mode):
 def _parse_sessions_args(args):
     alias = None
     limit = _SESSIONS_DEFAULT_LIMIT
+    limit_seen = False
     index = 0
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--limit":
-            index += 1
-            if index >= len(args):
-                raise PortalError("invalid_usage", _SESSIONS_USAGE)
-            raw = args[index]
+            raw, index = _take_option_value(
+                args, index, limit if limit_seen else None, _SESSIONS_USAGE
+            )
             try:
                 limit = int(raw, 10)
             except (TypeError, ValueError):
                 raise PortalError(
                     "invalid_usage", "limit deve ser um inteiro."
                 ) from None
+            limit_seen = True
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:
@@ -3463,15 +3468,9 @@ def _parse_use_args(args):
             auto_seen = value
             auto = value
         elif not isinstance(arg, _Literal) and arg == "--new-dir":
-            index += 1
-            if index >= len(args) or new_dir is not None:
-                raise PortalError("invalid_usage", _USE_USAGE)
-            new_dir = args[index]
+            new_dir, index = _take_option_value(args, index, new_dir, _USE_USAGE)
         elif not isinstance(arg, _Literal) and arg == "--title":
-            index += 1
-            if index >= len(args) or title is not None:
-                raise PortalError("invalid_usage", _USE_USAGE)
-            title = args[index]
+            title, index = _take_option_value(args, index, title, _USE_USAGE)
         elif not isinstance(arg, _Literal) and arg == "--retry":
             if retry:
                 raise PortalError("invalid_usage", _USE_USAGE)
@@ -3612,10 +3611,9 @@ def _parse_answer_args(args):
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--session":
-            index += 1
-            if index >= len(args) or session_id is not None:
-                raise PortalError("invalid_usage", _ANSWER_USAGE)
-            session_id = args[index]
+            session_id, index = _take_option_value(
+                args, index, session_id, _ANSWER_USAGE
+            )
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif form_id is None:
@@ -3650,20 +3648,13 @@ def _parse_permit_args(args):
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--decision":
-            index += 1
-            if index >= len(args) or decision is not None:
-                raise PortalError("invalid_usage", _PERMIT_USAGE)
-            decision = args[index]
+            decision, index = _take_option_value(args, index, decision, _PERMIT_USAGE)
         elif not isinstance(arg, _Literal) and arg == "--message":
-            index += 1
-            if index >= len(args) or message is not None:
-                raise PortalError("invalid_usage", _PERMIT_USAGE)
-            message = args[index]
+            message, index = _take_option_value(args, index, message, _PERMIT_USAGE)
         elif not isinstance(arg, _Literal) and arg == "--session":
-            index += 1
-            if index >= len(args) or session_id is not None:
-                raise PortalError("invalid_usage", _PERMIT_USAGE)
-            session_id = args[index]
+            session_id, index = _take_option_value(
+                args, index, session_id, _PERMIT_USAGE
+            )
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif request_id is None:
@@ -3697,10 +3688,7 @@ def _parse_doctor_args(args):
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--dir":
-            index += 1
-            if index >= len(args) or directory is not None:
-                raise PortalError("invalid_usage", _DOCTOR_USAGE)
-            directory = args[index]
+            directory, index = _take_option_value(args, index, directory, _DOCTOR_USAGE)
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:

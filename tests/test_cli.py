@@ -163,6 +163,13 @@ class DispatchTest(PortalCliTestCase):
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out)["error"]["kind"], "invalid_usage")
 
+    def test_repeated_limit_is_invalid_usage(self):
+        code, out, _ = self.run_cli(
+            ["sessions", "desktop", "--limit", "1", "--limit", "2", "--json"]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["kind"], "invalid_usage")
+
     def test_missing_python_is_missing_dependency(self):
         with mock.patch.object(self.portal.sys, "version_info", (3, 9, 0)):
             code, out, err = self.run_cli(["--version", "--json"])
