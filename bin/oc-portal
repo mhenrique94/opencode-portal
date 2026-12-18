@@ -3778,7 +3778,10 @@ def main(argv=None):
     try:
         _preflight()
         if args == ["--version"] and not literal:
-            print(f"oc-portal {VERSION}")
+            if json_mode:
+                print(json.dumps({"ok": True, "version": VERSION}, ensure_ascii=False))
+            else:
+                print(f"oc-portal {VERSION}")
             return 0
         command, rest = args[0], args[1:]
         if command == "list":

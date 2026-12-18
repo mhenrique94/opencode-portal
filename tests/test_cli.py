@@ -27,6 +27,19 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), f"oc-portal {self.portal.VERSION}\n")
         self.assertEqual(stderr.getvalue(), "")
 
+    def test_main_version_json_is_single_document(self):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = self.portal.main(["--version", "--json"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads(stdout.getvalue()),
+            {"ok": True, "version": self.portal.VERSION},
+        )
+        self.assertEqual(stderr.getvalue(), "")
+
 
 class DispatchTest(PortalCliTestCase):
     def test_json_before_subcommand(self):
