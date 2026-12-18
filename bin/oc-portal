@@ -1035,7 +1035,7 @@ def _enqueue_item(state, kind, item_id, text_hash, *, extra=None):
         _queue_wait_turn(state, item_id)
         precheck_session(state)
     except PortalError as error:
-        if error.kind in ("question", "permission_required"):
+        if error.kind in ("question", "permission_required", "busy"):
             queue_remove(item_id)
         elif error.kind not in ("state_changed", "not_connected"):
             _queue_mark_failed(item_id)
