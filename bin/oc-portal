@@ -2606,8 +2606,6 @@ def last_assistant_text(
                 "a resposta do host passou pelo filtro de conteúdo "
                 "(finish:content-filter)."
             )
-        elif finish is None:
-            warning = "mensagem do host sem finish; usando a resposta com texto."
         if warning:
             print(f"aviso: {warning}", file=sys.stderr)
         return joined, warning
