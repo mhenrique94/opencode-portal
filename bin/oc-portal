@@ -1628,7 +1628,7 @@ def _payload_dict(payload, route):
 def _message_is_new(item, baseline_id=None, prompt_created_at=None, before_ms=None):
     if baseline_id is not None and item.get("id") == baseline_id:
         return False
-    created = _nested_dict(item, "time").get("created")
+    created = _time_value(item, "created")
     if prompt_created_at is not None:
         if isinstance(created, bool) or not isinstance(created, (int, float)):
             return False
@@ -1718,7 +1718,7 @@ def _child_session_ids(state, session_id):
             child_id = item.get("id")
             if not isinstance(child_id, str) or not child_id or child_id in seen:
                 continue
-            if _nested_dict(item, "time").get("archived"):
+            if _time_value(item, "archived"):
                 continue
             seen.add(child_id)
             found.append(child_id)
@@ -1810,7 +1810,7 @@ def running_jobs(state, session_id, prompt_created_at=None, *, unavailable=None)
         if not isinstance(item, dict) or item.get("status") != "running":
             continue
         if prompt_created_at is not None:
-            started = _nested_dict(item, "time").get("started")
+            started = _time_value(item, "started")
             if isinstance(started, bool) or not isinstance(started, (int, float)):
                 continue
             if started < prompt_created_at:
@@ -2153,7 +2153,7 @@ def _latest_assistant_id_before(state, session_id, before_ms=None):
         if not isinstance(item, dict):
             continue
         if before_ms is not None:
-            created = _nested_dict(item, "time").get("created")
+            created = _time_value(item, "created")
             if isinstance(created, bool) or not isinstance(created, (int, float)):
                 continue
             if created >= before_ms:
@@ -2176,7 +2176,7 @@ def _baseline_assistant_with_time(state, session_id):
         if not isinstance(item, dict):
             continue
         message_id = item.get("id")
-        created = _nested_dict(item, "time").get("created")
+        created = _time_value(item, "created")
         return (
             message_id if isinstance(message_id, str) and message_id else None,
             created
@@ -2225,7 +2225,7 @@ def transport_prompt(state, session_id, text, message_id):
         _raise_transport_error(status, body, path)
     payload = decode_json_response(status, body)
     data = _payload_dict(payload, "/api/session/{id}/prompt")
-    created = _nested_dict(data, "time").get("created")
+    created = _time_value(data, "created")
     if isinstance(created, bool) or not isinstance(created, (int, float)):
         raise PortalError("remote_error", "resposta inválida de /api/session/{id}/prompt.")
     return {
@@ -2379,7 +2379,7 @@ def _finish_submission_text(
     state, session_id, baseline, prompt_created, completion, pending_id
 ):
     idle = completion["idle"]
-    idle_created = _nested_dict(idle, "time").get("created")
+    idle_created = _time_value(idle, "created")
     idle_created_at = (
         idle_created
         if isinstance(idle_created, (int, float))
@@ -2745,6 +2745,14 @@ def _nested_dict(value, key):
     return nested if isinstance(nested, dict) else {}
 
 
+def _time_value(value, key):
+    return _nested_dict(value, "time").get(key)
+
+
+def _location_directory(value):
+    return _nested_dict(value, "location").get("directory")
+
+
 def sessions_for(alias, limit=_SESSIONS_DEFAULT_LIMIT):
     if isinstance(limit, bool) or not isinstance(limit, int):
         raise PortalError("invalid_usage", "limit deve ser um inteiro.")
@@ -2777,7 +2785,7 @@ def sessions_for(alias, limit=_SESSIONS_DEFAULT_LIMIT):
             {
                 "id": item.get("id") if isinstance(item.get("id"), str) else "",
                 "title": title if isinstance(title, str) else None,
-                "directory": _nested_dict(item, "location").get("directory") or "",
+                "directory": _location_directory(item) or "",
                 "created": created if isinstance(created, (int, float)) else 0,
                 "updated": updated if has_updated else None,
                 "projectID": project_id if isinstance(project_id, str) else "",
@@ -2811,7 +2819,7 @@ def projects_for(alias):
             continue
         name = item.get("name")
         canonical = item.get("canonical")
-        active = _nested_dict(item, "time").get("active")
+        active = _time_value(item, "active")
         projects.append(
             {
                 "id": item.get("id") if isinstance(item.get("id"), str) else "",
@@ -3018,7 +3026,7 @@ def _last_path_component(path):
 def _browse_location(payload):
     if not isinstance(payload, dict):
         raise PortalError("remote_error", "resposta inválida de /api/fs/list.")
-    directory = _nested_dict(payload, "location").get("directory")
+    directory = _location_directory(payload)
     if not isinstance(directory, str) or not directory:
         raise PortalError(
             "remote_error", "resposta de /api/fs/list sem location.directory."
@@ -3119,7 +3127,7 @@ def _session_info(alias, session_id):
 
 
 def _session_directory(info):
-    directory = _nested_dict(info, "location").get("directory")
+    directory = _location_directory(info)
     if not isinstance(directory, str) or not directory:
         raise PortalError("remote_error", "sessão sem location.directory.")
     return directory
@@ -3172,7 +3180,7 @@ def use_session(alias, session_id, auto=True):
             "invalid_usage",
             "sessão filha não pode ser ativada; escolha a sessão-raiz.",
         )
-    if _nested_dict(info, "time").get("archived"):
+    if _time_value(info, "archived"):
         raise PortalError("invalid_usage", "sessão arquivada não pode ser ativada.")
     title = info.get("title") if isinstance(info.get("title"), str) else None
     directory = _session_directory(info)
@@ -3243,7 +3251,7 @@ def use_new_dir(alias, path, title=None, retry=False, auto=True):
     if not isinstance(info, dict) or not isinstance(info.get("id"), str):
         queue_remove(session_id)
         raise PortalError("remote_error", "resposta inválida de /api/session.")
-    response_directory = _nested_dict(info, "location").get("directory")
+    response_directory = _location_directory(info)
     if not isinstance(response_directory, str) or not response_directory:
         response_directory = directory
     response_title = info.get("title")
