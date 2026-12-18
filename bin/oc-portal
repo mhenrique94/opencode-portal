@@ -3721,6 +3721,23 @@ def _is_flag(arg):
     return not isinstance(arg, _Literal) and arg.startswith("-")
 
 
+_COMMANDS = {
+    "list": _cmd_list,
+    "pair": _cmd_pair,
+    "sessions": _cmd_sessions,
+    "projects": _cmd_projects,
+    "browse": _cmd_browse,
+    "use": _cmd_use,
+    "status": _cmd_status,
+    "off": _cmd_off,
+    "send": _cmd_send,
+    "command": _cmd_command,
+    "answer": _cmd_answer,
+    "permit": _cmd_permit,
+    "doctor": _cmd_doctor,
+}
+
+
 def main(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     raw, literal = _split_literal_args(raw)
@@ -3753,33 +3770,10 @@ def main(argv=None):
                 print(f"oc-portal {VERSION}")
             return 0
         command, rest = args[0], args[1:]
-        if command == "list":
-            return _cmd_list(rest, json_mode)
-        if command == "pair":
-            return _cmd_pair(rest, json_mode)
-        if command == "sessions":
-            return _cmd_sessions(rest, json_mode)
-        if command == "projects":
-            return _cmd_projects(rest, json_mode)
-        if command == "browse":
-            return _cmd_browse(rest, json_mode)
-        if command == "use":
-            return _cmd_use(rest, json_mode)
-        if command == "status":
-            return _cmd_status(rest, json_mode)
-        if command == "off":
-            return _cmd_off(rest, json_mode)
-        if command == "send":
-            return _cmd_send(rest, json_mode)
-        if command == "command":
-            return _cmd_command(rest, json_mode)
-        if command == "answer":
-            return _cmd_answer(rest, json_mode)
-        if command == "permit":
-            return _cmd_permit(rest, json_mode)
-        if command == "doctor":
-            return _cmd_doctor(rest, json_mode)
-        raise PortalError("invalid_usage", f"subcomando desconhecido: `{command}`.")
+        handler = _COMMANDS.get(command)
+        if handler is None:
+            raise PortalError("invalid_usage", f"subcomando desconhecido: `{command}`.")
+        return handler(rest, json_mode)
     except PortalError as error:
         return _report_error(error, json_mode)
     except OSError:
