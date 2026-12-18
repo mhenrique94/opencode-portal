@@ -56,6 +56,28 @@ class StatusTest(PortalCliTestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["queue"], {"inFlight": False, "queued": 0})
 
+    def test_session_item_does_not_count_as_in_flight(self):
+        self.portal.state_write(dict(ACTIVE_STATE))
+        self.portal.queue_append(
+            {"kind": "session", "id": "ses_new", "status": "in_flight"}
+        )
+
+        code, out, _ = self.run_cli(["status", "--json"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["queue"], {"inFlight": False, "queued": 0})
+
+    def test_failed_item_does_not_hide_in_flight(self):
+        self.portal.state_write(dict(ACTIVE_STATE))
+        self.portal.queue_append({"kind": "prompt", "id": "msg_1", "status": "failed"})
+        self.portal.queue_append({"kind": "prompt", "id": "msg_2", "status": "in_flight"})
+        self.portal.queue_append({"kind": "prompt", "id": "msg_3", "status": "queued"})
+
+        code, out, _ = self.run_cli(["status", "--json"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["queue"], {"inFlight": True, "queued": 1})
+
     def test_active_status_text_shows_alias_and_title(self):
         self.portal.state_write(dict(ACTIVE_STATE))
 

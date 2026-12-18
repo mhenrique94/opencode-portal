@@ -3290,8 +3290,9 @@ def status_snapshot():
         return None
     key, data = entry
     items = _queue_load_for(key)
-    in_flight = bool(items) and items[0].get("status") == "in_flight"
-    queued = sum(1 for item in items if item.get("status") == "queued")
+    active = _queue_active_items(items)
+    in_flight = any(item.get("status") == "in_flight" for item in active)
+    queued = sum(1 for item in active if item.get("status") == "queued")
     return {
         "alias": data["alias"],
         "sessionID": data["sessionID"],
