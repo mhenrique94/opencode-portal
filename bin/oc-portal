@@ -3240,10 +3240,7 @@ def use_new_dir(alias, path, title=None, retry=False, auto=True):
     try:
         payload = _remote_post(alias, "/api/session", body)
     except PortalError as error:
-        ambiguous = error.kind in ("timeout", "offline", "unauthorized") or (
-            error.status is not None and error.status >= 500
-        )
-        if not ambiguous:
+        if error.kind != "timeout":
             queue_remove(session_id)
         raise
     info = payload.get("data") if isinstance(payload, dict) else None
