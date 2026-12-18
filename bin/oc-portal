@@ -1502,6 +1502,18 @@ def _instance_url(alias):
     return url
 
 
+def _raise_mapped_http_error(error, *, action, invalid_url_message):
+    if isinstance(error, TimeoutError):
+        raise PortalError("timeout", f"timeout ao {action}.") from None
+    if isinstance(error, ValueError):
+        raise PortalError("invalid_state", invalid_url_message) from None
+    if isinstance(error, (urllib.error.URLError, http.client.HTTPException, OSError)):
+        raise PortalError(
+            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
+        ) from None
+    raise error
+
+
 def _remote_call(alias, path, data=None):
     url = _instance_url(alias)
     action = "consultar o host" if data is None else "enviar para o host"
@@ -1510,27 +1522,15 @@ def _remote_call(alias, path, data=None):
             status, body = http_get(path, base_url=url, alias=alias)
         else:
             status, body = http_post_json(path, data, base_url=url, alias=alias)
-    except TimeoutError:
-        raise PortalError("timeout", f"timeout ao {action}.") from None
-    except ValueError:
-        raise PortalError(
-            "invalid_state", f"URL inválida no registro de `{alias}`; refaça o pareamento."
-        ) from None
-    except (urllib.error.URLError, http.client.HTTPException, OSError):
-        raise PortalError(
-            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
-        ) from None
+    except Exception as error:
+        _raise_mapped_http_error(
+            error,
+            action=action,
+            invalid_url_message=f"URL inválida no registro de `{alias}`; refaça o pareamento.",
+        )
     if status in (401, 403) or not 200 <= status < 300:
         _raise_for_http_error(status, path)
     return decode_json_response(status, body)
-
-
-def _remote_json(alias, path):
-    return _remote_call(alias, path)
-
-
-def _remote_post(alias, path, data):
-    return _remote_call(alias, path, data)
 
 
 def _active_base_url(state):
@@ -1566,16 +1566,12 @@ def _transport_call(state, method, path, data=None, *, action, timeout):
             alias=alias,
             timeout=timeout,
         )
-    except TimeoutError:
-        raise PortalError("timeout", f"timeout ao {action}.") from None
-    except ValueError:
-        raise PortalError(
-            "invalid_state", "URL inválida no estado ativo; refaça o pareamento."
-        ) from None
-    except (urllib.error.URLError, http.client.HTTPException, OSError):
-        raise PortalError(
-            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
-        ) from None
+    except Exception as error:
+        _raise_mapped_http_error(
+            error,
+            action=action,
+            invalid_url_message="URL inválida no estado ativo; refaça o pareamento.",
+        )
 
 
 def _error_message(body):
@@ -2759,7 +2755,7 @@ def sessions_for(alias, limit=_SESSIONS_DEFAULT_LIMIT):
             "limit": limit,
         }
     )
-    payload = _remote_json(alias, f"/api/session?{query}")
+    payload = _remote_call(alias, f"/api/session?{query}")
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
         raise PortalError("remote_error", "resposta inválida de /api/session.")
@@ -2804,7 +2800,7 @@ def _print_sessions(sessions, json_mode):
 
 
 def projects_for(alias):
-    payload = _remote_json(alias, "/api/project?archived=false")
+    payload = _remote_call(alias, "/api/project?archived=false")
     if not isinstance(payload, list):
         raise PortalError("remote_error", "resposta inválida de /api/project.")
     projects = []
@@ -2913,7 +2909,7 @@ def _doctor_get(alias, state, path):
         return _transport_json(
             state, "GET", path, action="consultar o host"
         )
-    return _remote_json(alias, path)
+    return _remote_call(alias, path)
 
 
 def _host_portal_names(alias, state, route, directory):
@@ -3041,7 +3037,7 @@ def browse(alias, path=None):
     if path is not None and is_absolute_host_path(path):
         current = _normalize_path(path)
     else:
-        payload = _remote_json(alias, "/api/fs/list")
+        payload = _remote_call(alias, "/api/fs/list")
         directory = _browse_location(payload)
         current = (
             _normalize_path(directory)
@@ -3049,7 +3045,7 @@ def browse(alias, path=None):
             else _resolve_host_path(directory, path)
         )
     if payload is None or path is not None:
-        payload = _remote_json(
+        payload = _remote_call(
             alias, "/api/fs/list?" + urlencode({"path": current})
         )
     directory = _browse_location(payload)
@@ -3105,7 +3101,7 @@ def _hostname_for(entry):
 
 def _session_info(alias, session_id):
     try:
-        payload = _remote_json(alias, f"/api/session/{session_id}")
+        payload = _remote_call(alias, f"/api/session/{session_id}")
     except PortalError as error:
         if error.status == 404:
             raise PortalError(
@@ -3214,7 +3210,7 @@ def use_new_dir(alias, path, title=None, retry=False, auto=True):
             "invalid_usage",
             "--retry sem item de sessão correspondente; repita sem --retry.",
         )
-    listing = _remote_json(alias, "/api/fs/list?" + urlencode({"path": directory}))
+    listing = _remote_call(alias, "/api/fs/list?" + urlencode({"path": directory}))
     _browse_location(listing)
     if not isinstance(listing.get("data"), list):
         raise PortalError("remote_error", "resposta inválida em /api/fs/list.")
@@ -3236,7 +3232,7 @@ def use_new_dir(alias, path, title=None, retry=False, auto=True):
     if title is not None:
         body["title"] = title
     try:
-        payload = _remote_post(alias, "/api/session", body)
+        payload = _remote_call(alias, "/api/session", body)
     except PortalError as error:
         if error.kind != "timeout":
             queue_remove(session_id)
