@@ -2125,20 +2125,30 @@ def admit_prompt(state, text, retry=False):
     }
 
 
-def _latest_assistant_id_before(state, session_id, before_ms=None):
-    limit = 20 if before_ms is not None else 1
+def _transport_messages(state, session_id, message_type, *, limit, action, route):
     path = (
         f"/api/session/{session_id}/message?"
-        + urlencode({"type": "assistant", "order": "desc", "limit": limit})
+        + urlencode({"type": message_type, "order": "desc", "limit": limit})
     )
     payload = _transport_json(
         state,
         "GET",
         path,
-        action="consultar o baseline no host",
+        action=action,
         timeout=_TRANSPORT_TIMEOUT,
     )
-    data = _payload_list(payload, "/api/session/{id}/message")
+    return _payload_list(payload, route)
+
+
+def _latest_assistant_id_before(state, session_id, before_ms=None):
+    data = _transport_messages(
+        state,
+        session_id,
+        "assistant",
+        limit=20 if before_ms is not None else 1,
+        action="consultar o baseline no host",
+        route="/api/session/{id}/message",
+    )
     for item in data:
         if not isinstance(item, dict):
             continue
@@ -2154,18 +2164,14 @@ def _latest_assistant_id_before(state, session_id, before_ms=None):
 
 
 def _baseline_assistant_with_time(state, session_id):
-    path = (
-        f"/api/session/{session_id}/message?"
-        + urlencode({"type": "assistant", "order": "desc", "limit": 1})
-    )
-    payload = _transport_json(
+    data = _transport_messages(
         state,
-        "GET",
-        path,
+        session_id,
+        "assistant",
+        limit=1,
         action="consultar o baseline no host",
-        timeout=_TRANSPORT_TIMEOUT,
+        route="/api/session/{id}/message",
     )
-    data = _payload_list(payload, "/api/session/{id}/message")
     for item in data:
         if not isinstance(item, dict):
             continue
@@ -2181,18 +2187,14 @@ def _baseline_assistant_with_time(state, session_id):
 
 
 def _latest_idle_id(state, session_id):
-    path = (
-        f"/api/session/{session_id}/message?"
-        + urlencode({"type": "idle", "order": "desc", "limit": 1})
-    )
-    payload = _transport_json(
+    data = _transport_messages(
         state,
-        "GET",
-        path,
+        session_id,
+        "idle",
+        limit=1,
         action="consultar o baseline de idle no host",
-        timeout=_TRANSPORT_TIMEOUT,
+        route="/api/session/{id}/message (idle)",
     )
-    data = _payload_list(payload, "/api/session/{id}/message (idle)")
     for item in data:
         if not isinstance(item, dict):
             continue
