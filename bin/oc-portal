@@ -3366,13 +3366,26 @@ def _parse_pair_args(args):
 
 
 def _read_pair_stdin():
+    message = "imagem/PNG não é decodificada; cole o link ou QR do `opencode pair`."
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is not None:
+        raw = stream.read()
+        trimmed = raw.lstrip()
+        if raw.startswith(b"\x89PNG\r\n\x1a\n") or trimmed.startswith(
+            (b"\x89PNG\r\n\x1a\n", b"data:image/")
+        ):
+            raise PortalError("invalid_usage", message)
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise PortalError("invalid_usage", message) from None
     try:
-        return sys.stdin.read()
+        text = sys.stdin.read()
     except UnicodeDecodeError:
-        raise PortalError(
-            "invalid_usage",
-            "imagem/PNG não é decodificada; cole o link ou QR do `opencode pair`.",
-        ) from None
+        raise PortalError("invalid_usage", message) from None
+    if any(0xDC80 <= ord(char) <= 0xDCFF for char in text):
+        raise PortalError("invalid_usage", message)
+    return text
 
 
 def _cmd_pair(args, json_mode):
