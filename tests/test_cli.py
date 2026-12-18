@@ -2,6 +2,7 @@ import io
 import json
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from cli_base import PortalCliTestCase, server_base
@@ -148,6 +149,19 @@ class DispatchTest(PortalCliTestCase):
         code, out, _ = self.run_cli(["--json", "send", "--", "--retry"], stdin_text="oi")
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out)["error"]["kind"], "invalid_usage")
+
+    def test_missing_python_is_missing_dependency(self):
+        with mock.patch.object(self.portal.sys, "version_info", (3, 9, 0)):
+            code, out, err = self.run_cli(["--version", "--json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["kind"], "missing_dependency")
+        self.assertEqual(err, "")
+
+    def test_missing_fcntl_is_missing_dependency(self):
+        with mock.patch.object(self.portal, "fcntl", None):
+            code, out, _ = self.run_cli(["status", "--json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["kind"], "missing_dependency")
 
     def test_stdin_is_read_by_the_command(self):
         server = self.start()

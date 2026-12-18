@@ -51,6 +51,8 @@ Fluxo:
 
 - **Cliente:** Linux com Python 3.10+ (somente biblioteca padrão; sem `jq`, `curl`,
   `flock`, `sha256sum` ou `uuidgen`).
+- **Preflight:** `oc-portal --version` e os comandos validam Python 3.10+ e `fcntl`;
+  se faltar, retorna `missing_dependency` (exit 2).
 - **Host:** OpenCode com a API HTTP habilitada, em Linux ou Windows. A versão 2.5.x é a
   referência do projeto.
 - **Rede:** acesso HTTPS ao host. Em loopback ou rede privada/LAN, `http://` também é

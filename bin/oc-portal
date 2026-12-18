@@ -3,7 +3,6 @@
 
 import base64
 import datetime
-import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -21,6 +20,11 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - cliente Linux
+    fcntl = None
 
 VERSION = "0.1.0"
 
@@ -151,6 +155,19 @@ _EXIT_CODES = {
     "internal_error": 4,
     "timeout": 5,
 }
+
+
+def _preflight():
+    if sys.version_info < (3, 10):
+        raise PortalError(
+            "missing_dependency",
+            "Python 3.10+ é necessário para executar o oc-portal.",
+        )
+    if fcntl is None:
+        raise PortalError(
+            "missing_dependency",
+            "cliente requer Linux/POSIX (módulo fcntl ausente).",
+        )
 
 
 def _require_text(value, field):
@@ -3755,14 +3772,15 @@ def main(argv=None):
         else:
             print(USAGE)
         return 0
-    if args == ["--version"] and not literal:
-        print(f"oc-portal {VERSION}")
-        return 0
     if not args:
         print(USAGE, file=sys.stderr)
         return 2
-    command, rest = args[0], args[1:]
     try:
+        _preflight()
+        if args == ["--version"] and not literal:
+            print(f"oc-portal {VERSION}")
+            return 0
+        command, rest = args[0], args[1:]
         if command == "list":
             return _cmd_list(rest, json_mode)
         if command == "pair":
