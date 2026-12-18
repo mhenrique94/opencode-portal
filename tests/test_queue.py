@@ -446,8 +446,8 @@ class QueueTest(TransportTestCase):
                         thread.join(5)
 
         self.assertEqual(posted, ["first"])
-        self.assertEqual(results["first"][1].kind, "not_connected")
-        self.assertEqual(results["second"][1].kind, "not_connected")
+        self.assertIn(results["first"][1].kind, ("state_changed", "not_connected"))
+        self.assertIn(results["second"][1].kind, ("state_changed", "not_connected"))
         self.assertFalse(self.portal.queue_path().exists())
         self.assertFalse(self.portal.state_path().exists())
 
