@@ -144,6 +144,11 @@ class DispatchTest(PortalCliTestCase):
             )
         self.assertEqual(ctx.exception.kind, "invalid_usage")
 
+    def test_send_double_dash_retry_is_invalid_usage(self):
+        code, out, _ = self.run_cli(["--json", "send", "--", "--retry"], stdin_text="oi")
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["kind"], "invalid_usage")
+
     def test_stdin_is_read_by_the_command(self):
         server = self.start()
 

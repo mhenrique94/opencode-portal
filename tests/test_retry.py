@@ -85,6 +85,29 @@ class RetryTest(TransportTestCase):
             )
         )
 
+    def test_retry_preserves_null_baseline_and_returns_text(self):
+        server = self.start()
+        state = self.connect(server)
+        self.add_precheck_routes(server)
+        answer = assistant_item("msg_answer", HOST_CLOCK + 10, text="resposta produzida")
+        self.add_messages(
+            server,
+            baseline=answer,
+            idle=idle_item("msg_idle", HOST_CLOCK + 20),
+            assistant=[answer],
+        )
+        self.add_prompt(server)
+        self.seed_prompt(
+            baselineID=None,
+            promptCreatedAt=None,
+        )
+
+        result, error, _ = self.run_send(state, "retry", retry=True)
+
+        self.assertIsNone(error)
+        self.assertEqual(result["text"], "resposta produzida")
+        self.assertFalse(self.portal.queue_path().exists())
+
     def test_question_during_turn_preserves_item_and_retry_returns_text(self):
         server = self.start()
         state = self.connect(server)
