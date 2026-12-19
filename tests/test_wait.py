@@ -12,6 +12,13 @@ from transport_base import (
 
 
 class WaitTest(TransportTestCase):
+    def test_wait_sentinels_are_distinct_objects(self):
+        timeout = self.portal._WAIT_TIMEOUT
+        fallback = self.portal._WAIT_FALLBACK
+        self.assertIsNot(timeout, fallback)
+        self.assertNotIsInstance(timeout, str)
+        self.assertNotIsInstance(fallback, str)
+
     def test_wait_204_with_new_idle_returns_it(self):
         server = self.start()
         state = self.connect(server)

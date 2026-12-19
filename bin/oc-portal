@@ -29,8 +29,8 @@ LIST_TOTAL_TIMEOUT = 4
 _TRANSPORT_TIMEOUT = 30
 _TRANSPORT_FORMS_TIMEOUT = 60
 _POLL_INTERVAL = 1
-_WAIT_TIMEOUT = "timeout"
-_WAIT_FALLBACK = "fallback"
+_WAIT_TIMEOUT = object()
+_WAIT_FALLBACK = object()
 _BACKGROUND_JOB_KINDS = ("shell", "image", "video", "codemode")
 _SESSION_NOT_FOUND_MESSAGE = (
     "a sessão ativa não existe mais no host; use `off` e selecione outra."
@@ -1887,9 +1887,9 @@ def wait_for_completion(
     while True:
         if use_wait:
             outcome = _wait_once(state, session_id)
-            if outcome == _WAIT_TIMEOUT:
+            if outcome is _WAIT_TIMEOUT:
                 continue
-            if outcome == _WAIT_FALLBACK:
+            if outcome is _WAIT_FALLBACK:
                 use_wait = False
         if not use_wait and not _session_idle_now(state, session_id):
             time.sleep(_POLL_INTERVAL)
