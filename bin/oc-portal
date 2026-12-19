@@ -400,6 +400,20 @@ def _ensure_data_dir():
     return directory
 
 
+def _secure_data_dir():
+    directory = _data_dir()
+    try:
+        if directory.exists():
+            if stat.S_IMODE(directory.stat().st_mode) != 0o700:
+                directory.chmod(0o700)
+    except OSError:
+        raise PortalError(
+            "invalid_state",
+            f"não foi possível preparar {directory} com permissões 0700.",
+        ) from None
+    return directory
+
+
 def _secure_existing_file(path, label, warn=False):
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
@@ -448,6 +462,7 @@ def _atomic_write_json(path, payload):
 
 
 def _load_json(path, default, error_message):
+    _secure_data_dir()
     try:
         _secure_existing_file(path, f"`{path.name}`")
         raw = path.read_bytes()
@@ -517,6 +532,7 @@ def token_write(alias, value):
 def token_read(alias):
     path = registry_token_file(alias)
     label = f"token de `{alias}`"
+    _secure_data_dir()
     try:
         _secure_existing_file(path, label, warn=True)
         value = path.read_text(encoding="utf-8").rstrip("\r\n")

@@ -113,6 +113,44 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(ctx.exception.kind, "invalid_state")
         self.assertNotIn("segredo-fixture", str(ctx.exception))
 
+    def test_reads_correct_insecure_directory_mode(self):
+        self.write_raw("instances.json", b"{}")
+        self.data_dir.chmod(0o755)
+
+        self.assertEqual(self.portal.registry_load(), {})
+        self.assertEqual(self.mode(self.data_dir), 0o700)
+
+    def test_reads_refuse_when_directory_chmod_fails(self):
+        self.write_raw("instances.json", b"{}")
+        self.data_dir.chmod(0o755)
+
+        with mock.patch.object(Path, "chmod", side_effect=OSError("sem permissao")):
+            with self.assertRaises(self.portal.PortalError) as ctx:
+                self.portal.registry_load()
+
+        self.assertEqual(ctx.exception.kind, "invalid_state")
+        self.assertIn("0700", ctx.exception.message)
+        self.assertEqual(self.mode(self.data_dir), 0o755)
+
+    def test_token_read_corrects_insecure_directory_mode(self):
+        self.portal.token_write("desktop", "segredo-fixture")
+        self.data_dir.chmod(0o755)
+
+        self.assertEqual(self.portal.token_read("desktop"), "segredo-fixture")
+        self.assertEqual(self.mode(self.data_dir), 0o700)
+
+    def test_token_read_refuses_when_directory_chmod_fails(self):
+        self.portal.token_write("desktop", "segredo-fixture")
+        self.data_dir.chmod(0o755)
+
+        with mock.patch.object(Path, "chmod", side_effect=OSError("sem permissao")):
+            with self.assertRaises(self.portal.PortalError) as ctx:
+                self.portal.token_read("desktop")
+
+        self.assertEqual(ctx.exception.kind, "invalid_state")
+        self.assertIn("0700", ctx.exception.message)
+        self.assertNotIn("segredo-fixture", str(ctx.exception))
+
     def test_token_read_rejects_multiline_file(self):
         self.write_raw("desktop.token", b"linha1\nlinha2\n")
 
