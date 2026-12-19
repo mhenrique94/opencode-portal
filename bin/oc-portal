@@ -1120,7 +1120,7 @@ def http_request(method, path, body=None, *, base_url, alias, timeout=30, token=
         raise PortalError("invalid_usage", "URL base ausente.")
     if body is not None and not isinstance(body, (bytes, bytearray)):
         raise PortalError("invalid_usage", "corpo HTTP deve ser bytes.")
-    if not isinstance(timeout, (int, float)) or timeout <= 0:
+    if not _is_number(timeout) or timeout <= 0:
         raise PortalError("invalid_usage", "timeout HTTP inválido.")
     if token is None:
         token = token_read(alias)
@@ -1625,17 +1625,21 @@ def _payload_dict(payload, route):
     return data
 
 
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _message_is_new(item, baseline_id=None, prompt_created_at=None, before_ms=None):
     if baseline_id is not None and item.get("id") == baseline_id:
         return False
     created = _time_value(item, "created")
     if prompt_created_at is not None:
-        if isinstance(created, bool) or not isinstance(created, (int, float)):
+        if not _is_number(created):
             return False
         if created < prompt_created_at:
             return False
     if before_ms is not None:
-        if isinstance(created, bool) or not isinstance(created, (int, float)):
+        if not _is_number(created):
             return False
         if created > before_ms:
             return False
@@ -1665,22 +1669,25 @@ def _raise_transport_error(status, body, path):
     )
 
 
+def _require_transport_success(status, body, path):
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+
+
 def _transport_json(state, method, path, data=None, *, action, timeout=_TRANSPORT_TIMEOUT):
     status, body = _transport_call(
         state, method, path, data, action=action, timeout=timeout
     )
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return decode_json_response(status, body)
 
 
 def is_busy(session):
-    times = _nested_dict(session, "time")
-    busy = times.get("busy")
-    if isinstance(busy, bool) or not isinstance(busy, (int, float)):
+    busy = _time_value(session, "busy")
+    if not _is_number(busy):
         return False
-    idle = times.get("idle")
-    if isinstance(idle, bool) or not isinstance(idle, (int, float)):
+    idle = _time_value(session, "idle")
+    if not _is_number(idle):
         return True
     return busy > idle
 
@@ -1707,8 +1714,7 @@ def _child_session_ids(state, session_id):
                 file=sys.stderr,
             )
             break
-        if not 200 <= status < 300:
-            _raise_transport_error(status, body, path)
+        _require_transport_success(status, body, path)
         data = _payload_list(
             decode_json_response(status, body), "/api/session (filhas)"
         )
@@ -1747,8 +1753,7 @@ def _session_list_field(state, session_id, field, *, target):
             file=sys.stderr,
         )
         return []
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     data = _payload_list(
         decode_json_response(status, body), f"/api/session/{{id}}/{field}"
     )
@@ -1770,8 +1775,7 @@ def _global_forms(state, directory):
             file=sys.stderr,
         )
         return []
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     data = _payload_list(decode_json_response(status, body), "/api/form")
     return [item for item in data if isinstance(item, dict)]
 
@@ -1787,8 +1791,7 @@ def _optional_probe(state, path, route, action, unavailable):
             unavailable.add(route)
         print(f"aviso: {route} indisponível; seguindo sem ele.", file=sys.stderr)
         return None
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return decode_json_response(status, body)
 
 
@@ -1811,7 +1814,7 @@ def running_jobs(state, session_id, prompt_created_at=None, *, unavailable=None)
             continue
         if prompt_created_at is not None:
             started = _time_value(item, "started")
-            if isinstance(started, bool) or not isinstance(started, (int, float)):
+            if not _is_number(started):
                 continue
             if started < prompt_created_at:
                 continue
@@ -1980,8 +1983,7 @@ def form_reply(state, session_id, form_id, answer):
         if detail:
             message = f"{message}: {detail}"
         raise PortalError("invalid_answer", f"{message}.", status)
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return False
 
 
@@ -2004,8 +2006,7 @@ def permission_reply(state, session_id, request_id, decision, message=None):
     )
     if status in (404, 409):
         return True
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return False
 
 
@@ -2079,10 +2080,7 @@ def admit_prompt(state, text, retry=False):
         elif retry_item is not None:
             before = retry_item.get("promptCreatedAt")
             before_ms = (
-                before
-                if isinstance(before, (int, float))
-                and not isinstance(before, bool)
-                else None
+                before if _is_number(before) else None
             )
             baseline_id = _latest_assistant_id_before(
                 state, session_id, before_ms=before_ms
@@ -2154,7 +2152,7 @@ def _latest_assistant_id_before(state, session_id, before_ms=None):
             continue
         if before_ms is not None:
             created = _time_value(item, "created")
-            if isinstance(created, bool) or not isinstance(created, (int, float)):
+            if not _is_number(created):
                 continue
             if created >= before_ms:
                 continue
@@ -2179,9 +2177,7 @@ def _baseline_assistant_with_time(state, session_id):
         created = _time_value(item, "created")
         return (
             message_id if isinstance(message_id, str) and message_id else None,
-            created
-            if isinstance(created, (int, float)) and not isinstance(created, bool)
-            else None,
+            created if _is_number(created) else None,
         )
     return None, None
 
@@ -2221,12 +2217,11 @@ def transport_prompt(state, session_id, text, message_id):
             f"o host recusou o prompt por conflito{suffix}; envie novamente.",
             409,
         )
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     payload = decode_json_response(status, body)
     data = _payload_dict(payload, "/api/session/{id}/prompt")
     created = _time_value(data, "created")
-    if isinstance(created, bool) or not isinstance(created, (int, float)):
+    if not _is_number(created):
         raise PortalError("remote_error", "resposta inválida de /api/session/{id}/prompt.")
     return {
         "id": data.get("id"),
@@ -2263,8 +2258,7 @@ def transport_command(state, session_id, name, text):
             "envie a tarefa como prompt natural.",
             404,
         )
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
 
 
 def _prompt_retry_item(text_hash, session_id):
@@ -2308,8 +2302,7 @@ def _wait_once(state, session_id):
             file=sys.stderr,
         )
         return _WAIT_FALLBACK
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return None
 
 
@@ -2380,12 +2373,7 @@ def _finish_submission_text(
 ):
     idle = completion["idle"]
     idle_created = _time_value(idle, "created")
-    idle_created_at = (
-        idle_created
-        if isinstance(idle_created, (int, float))
-        and not isinstance(idle_created, bool)
-        else None
-    )
+    idle_created_at = idle_created if _is_number(idle_created) else None
     text_out, _ = last_assistant_text(
         session_id,
         baseline,
@@ -2729,7 +2717,7 @@ def permit_request(request_id, decision, message=None, session_id=None):
 
 
 def _format_millis(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _is_number(value):
         return "-"
     try:
         moment = datetime.datetime.fromtimestamp(
@@ -2778,15 +2766,13 @@ def sessions_for(alias, limit=_SESSIONS_DEFAULT_LIMIT):
         created = times.get("created")
         updated = times.get("updated")
         project_id = item.get("projectID")
-        has_updated = isinstance(updated, (int, float)) and not isinstance(
-            updated, bool
-        )
+        has_updated = _is_number(updated)
         sessions.append(
             {
                 "id": item.get("id") if isinstance(item.get("id"), str) else "",
                 "title": title if isinstance(title, str) else None,
                 "directory": _location_directory(item) or "",
-                "created": created if isinstance(created, (int, float)) else 0,
+                "created": created if _is_number(created) else 0,
                 "updated": updated if has_updated else None,
                 "projectID": project_id if isinstance(project_id, str) else "",
             }
@@ -2825,7 +2811,7 @@ def projects_for(alias):
                 "id": item.get("id") if isinstance(item.get("id"), str) else "",
                 "name": name if isinstance(name, str) else None,
                 "canonical": canonical if isinstance(canonical, str) else "",
-                "active": active if isinstance(active, (int, float)) else 0,
+                "active": active if _is_number(active) else 0,
             }
         )
     projects.sort(key=lambda project: project["active"], reverse=True)

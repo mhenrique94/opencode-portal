@@ -34,6 +34,21 @@ class SessionsTest(PortalCliTestCase):
     def last_query(self, server):
         return parse_qs(urlsplit(server.raw_paths[-1]).query)
 
+    def test_bool_timestamps_are_not_treated_as_numbers(self):
+        server = self.start()
+        self.add_instance("desktop", server_base(server), token=FIXTURE_TOKEN)
+        self.add_sessions(
+            server,
+            [session("ses_aaa", created=True, updated=False)],
+        )
+
+        code, out, _ = self.run_cli(["sessions", "desktop", "--json"])
+
+        self.assertEqual(code, 0)
+        item = json.loads(out)["sessions"][0]
+        self.assertEqual(item["created"], 0)
+        self.assertIsNone(item["updated"])
+
     def test_json_lists_root_sessions_in_host_order(self):
         server = self.start()
         self.add_instance("desktop", server_base(server), token=FIXTURE_TOKEN)
