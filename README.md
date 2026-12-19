@@ -87,6 +87,33 @@ readlink -f ~/.local/bin/oc-portal
 oc-portal --version
 ```
 
+### Bloco global do AGENTS.md
+
+O agente só trata a ponte remota como ativa quando o bloco abaixo está no fim de
+`~/.config/opencode/AGENTS.md` (arquivo local, fora do repositório). Anexe-o ao arquivo:
+
+```markdown
+## Portal (ponte remota)
+- Se existir `oc-portal`, rode `oc-portal status --json` no início de cada mensagem.
+  Exit 0 com `.active == true`: encaminhe a mensagem com `oc-portal send --json`, texto
+  por arquivo/stdin, e responda somente com `.text`, sem comentários locais. Se já houver
+  envio em voo, o `send` entra na fila e imprime `na fila…`.
+- Exit 1 (sem conexão): comportamento local normal. Exit 2 ou `ok:false`: mostre o erro
+  e **não** execute a mensagem localmente.
+- Se `send` falhar: mostre `error.message` e não execute localmente. Em `question`/
+  `permission_required`, mostre os detalhes e siga a skill `portal` (`answer`/`permit`
+  após decisão explícita; `source:"precheck"` → envio normal; `source:"turn"` →
+  `send --retry`). Nunca responda/decida sozinho.
+- Comandos remotos usam `/portal <nome> <args>`; "desconecte" encerra com `oc-portal off`
+  (funciona mesmo com `send` em andamento e limpa a fila).
+```
+
+Confirme que o bloco está presente:
+
+```bash
+grep -n 'Portal (ponte remota)' ~/.config/opencode/AGENTS.md
+```
+
 ### Pareamento e rotação de token
 
 Gere um link de pareamento novo no host (`opencode pair` ou `opencode pair --remote` para
