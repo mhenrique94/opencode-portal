@@ -19,6 +19,12 @@ class DoctorTest(PortalCliTestCase):
         self.commands_dir.mkdir(parents=True)
         self.skills_dir.mkdir(parents=True)
 
+    def test_doctor_literal_dir_is_positional(self):
+        lit = self.portal._Literal
+        self.assertEqual(
+            self.portal._parse_doctor_args([lit("--dir")]), ("--dir", None)
+        )
+
     def write_command(self, name, content="corpo"):
         path = self.commands_dir / f"{name}.md"
         path.write_text(content, encoding="utf-8")

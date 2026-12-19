@@ -3673,7 +3673,7 @@ def _parse_doctor_args(args):
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg == "--dir":
+        if not isinstance(arg, _Literal) and arg == "--dir":
             index += 1
             if index >= len(args) or directory is not None:
                 raise PortalError("invalid_usage", _DOCTOR_USAGE)
