@@ -1537,11 +1537,6 @@ def _find_session_item(path_hash, title_hash):
     return None
 
 
-def _drop_session_items():
-    items = [item for item in queue_load() if item.get("kind") != "session"]
-    queue_save(items)
-
-
 def use_new_dir(alias, path, title=None, retry=False, auto=True):
     state_key()
     entry = registry_get(alias)
@@ -1558,13 +1553,13 @@ def use_new_dir(alias, path, title=None, retry=False, auto=True):
             "--retry sem item de sessão correspondente; repita sem --retry.",
         )
     listing = _remote_json(alias, "/api/fs/list?" + urlencode({"path": directory}))
-    if not isinstance(listing, dict):
-        raise PortalError("remote_error", "resposta inválida de /api/fs/list.")
+    _browse_location(listing)
+    if not isinstance(listing.get("data"), list):
+        raise PortalError("remote_error", "resposta inválida em /api/fs/list.")
     if retry:
         session_id = item["id"]
     else:
         session_id = gen_session_id()
-        _drop_session_items()
         queue_append(
             {
                 "kind": "session",
@@ -1689,7 +1684,7 @@ def _parse_pair_args(args):
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg == "--url":
+        if not isinstance(arg, _Literal) and arg == "--url":
             index += 1
             if index >= len(args) or url is not None:
                 raise PortalError("invalid_usage", _PAIR_USAGE)
@@ -1723,7 +1718,7 @@ def _parse_sessions_args(args):
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg == "--limit":
+        if not isinstance(arg, _Literal) and arg == "--limit":
             index += 1
             if index >= len(args):
                 raise PortalError("invalid_usage", _SESSIONS_USAGE)
@@ -1778,7 +1773,7 @@ def _parse_use_args(args):
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg in ("--ask", "--auto"):
+        if not isinstance(arg, _Literal) and arg in ("--ask", "--auto"):
             value = arg == "--auto"
             if auto_seen is not None and auto_seen != value:
                 raise PortalError(
@@ -1786,17 +1781,17 @@ def _parse_use_args(args):
                 )
             auto_seen = value
             auto = value
-        elif arg == "--new-dir":
+        elif not isinstance(arg, _Literal) and arg == "--new-dir":
             index += 1
             if index >= len(args) or new_dir is not None:
                 raise PortalError("invalid_usage", _USE_USAGE)
             new_dir = args[index]
-        elif arg == "--title":
+        elif not isinstance(arg, _Literal) and arg == "--title":
             index += 1
             if index >= len(args) or title is not None:
                 raise PortalError("invalid_usage", _USE_USAGE)
             title = args[index]
-        elif arg == "--retry":
+        elif not isinstance(arg, _Literal) and arg == "--retry":
             if retry:
                 raise PortalError("invalid_usage", _USE_USAGE)
             retry = True

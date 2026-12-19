@@ -115,6 +115,20 @@ class DispatchTest(PortalCliTestCase):
         self.assertEqual(json.loads(out)["error"]["kind"], "invalid_usage")
         self.assertEqual(err, "")
 
+    def test_literal_option_names_are_not_flags(self):
+        lit = self.portal._Literal
+        self.assertEqual(
+            self.portal._parse_pair_args([lit("--url")]), ("--url", None)
+        )
+        self.assertEqual(
+            self.portal._parse_sessions_args([lit("--limit")]),
+            ("--limit", self.portal._SESSIONS_DEFAULT_LIMIT),
+        )
+        opts = self.portal._parse_use_args([lit("--new-dir"), "/srv"])
+        self.assertEqual(opts["alias"], "--new-dir")
+        self.assertIsNone(opts["new_dir"])
+        self.assertEqual(opts["session_id"], "/srv")
+
     def test_stdin_is_read_by_the_command(self):
         server = self.start()
 

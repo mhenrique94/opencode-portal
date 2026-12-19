@@ -152,6 +152,70 @@ class NewDirTest(PortalCliTestCase):
         self.assertFalse((self.data_dir / "active-chat-1.json").exists())
         self.assertFalse(self.portal.queue_path().exists())
 
+    def test_malformed_fs_list_fails_before_creating_session(self):
+        server = self.start()
+        self.connect(server)
+        self.add_create(server)
+        server.add_route(
+            "GET", "/api/fs/list", lambda handler, body: (200, {"unexpected": True})
+        )
+
+        code, out, _ = self.run_cli(
+            ["use", "desktop", "--new-dir", "/srv/novo", "--json"]
+        )
+
+        self.assertEqual(code, 4)
+        self.assertEqual(json.loads(out)["error"]["kind"], "remote_error")
+        self.assertNotIn(("POST", "/api/session"), server.requests)
+        self.assertFalse(self.portal.queue_path().exists())
+
+    def test_fs_list_with_invalid_data_fails_before_creating_session(self):
+        server = self.start()
+        self.connect(server)
+        self.add_create(server)
+        server.add_route(
+            "GET",
+            "/api/fs/list",
+            lambda handler, body: (
+                200,
+                {"location": {"directory": "/srv/novo"}, "data": "nope"},
+            ),
+        )
+
+        code, out, _ = self.run_cli(
+            ["use", "desktop", "--new-dir", "/srv/novo", "--json"]
+        )
+
+        self.assertEqual(code, 4)
+        self.assertEqual(json.loads(out)["error"]["kind"], "remote_error")
+        self.assertNotIn(("POST", "/api/session"), server.requests)
+        self.assertFalse(self.portal.queue_path().exists())
+
+    def test_timeout_preserves_previous_session_retry_item(self):
+        server = self.start()
+        self.connect(server)
+        self.add_fs_list(server)
+        self.portal.queue_append(
+            {
+                "kind": "session",
+                "id": "ses_old",
+                "pathHash": self.portal._sha256_text("/srv/antigo"),
+                "titleHash": self.portal._sha256_text(""),
+                "status": "in_flight",
+                "startedAt": self.portal._now_iso(),
+            }
+        )
+
+        with mock.patch.object(
+            self.portal, "http_post_json", side_effect=TimeoutError("timeout")
+        ):
+            code, _, _ = self.run_cli(["use", "desktop", "--new-dir", "/srv/novo"])
+
+        self.assertEqual(code, 5)
+        ids = [item["id"] for item in self.portal.queue_load()]
+        self.assertIn("ses_old", ids)
+        self.assertEqual(len(ids), 2)
+
     def test_timeout_keeps_session_item_and_retry_reuses_id(self):
         server = self.start()
         self.connect(server)
