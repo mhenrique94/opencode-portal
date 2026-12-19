@@ -2180,11 +2180,6 @@ def last_assistant_text(
     raise PortalError("no_response", "o host terminou sem texto de resposta.")
 
 
-def _request_session_ids(state):
-    active = state["sessionID"]
-    return [active] + _child_session_ids(state, active)
-
-
 def _resolve_request_session(session_id, session_ids):
     validate_session_id(session_id)
     if session_id not in session_ids:
@@ -2195,12 +2190,6 @@ def _resolve_request_session(session_id, session_ids):
     return session_id
 
 
-def _session_request_entries(state, session_ids, field, *, target_first=True):
-    yield from _session_field_items(
-        state, session_ids, field, target_first=target_first
-    )
-
-
 def _global_form_entries(state):
     directory = state.get("directory")
     if isinstance(directory, str) and directory:
@@ -2209,16 +2198,24 @@ def _global_form_entries(state):
             yield (owner if isinstance(owner, str) and owner else None), item
 
 
+def _find_global_form_owner(state, request_id):
+    for owner, item in _global_form_entries(state):
+        if item.get("id") == request_id:
+            return True, owner
+    return False, None
+
+
 def _resolve_request_target(state, field, request_id, session_id):
-    session_ids = _request_session_ids(state)
+    active = state["sessionID"]
+    session_ids = [active] + _child_session_ids(state, active)
     label = _REQUEST_LABELS[field]
     if session_id is not None:
         target = _resolve_request_session(session_id, session_ids)
-        for _, item in _session_request_entries(state, [target], field):
+        for _, item in _session_field_items(state, [target], field):
             if item.get("id") == request_id:
                 return target, True
         others = [current for current in session_ids if current != target]
-        for owner, item in _session_request_entries(
+        for owner, item in _session_field_items(
             state, others, field, target_first=False
         ):
             if item.get("id") != request_id:
@@ -2228,9 +2225,8 @@ def _resolve_request_target(state, field, request_id, session_id):
                 f"{label} `{request_id}` pertence à sessão `{owner}`, não a `{target}`.",
             )
         if field == "form":
-            for owner, item in _global_form_entries(state):
-                if item.get("id") != request_id:
-                    continue
+            found, owner = _find_global_form_owner(state, request_id)
+            if found:
                 if owner == target:
                     return target, True
                 if owner not in session_ids:
@@ -2243,13 +2239,12 @@ def _resolve_request_target(state, field, request_id, session_id):
                     f"{label} `{request_id}` pertence à sessão `{owner}`, não a `{target}`.",
                 )
         return target, True
-    for owner, item in _session_request_entries(state, session_ids, field):
+    for owner, item in _session_field_items(state, session_ids, field):
         if item.get("id") == request_id:
             return owner, True
     if field == "form":
-        for owner, item in _global_form_entries(state):
-            if item.get("id") != request_id:
-                continue
+        found, owner = _find_global_form_owner(state, request_id)
+        if found:
             if owner in session_ids:
                 return owner, True
             raise PortalError(
@@ -2950,7 +2945,7 @@ def _parse_answer_args(args):
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg == "--session":
+        if not isinstance(arg, _Literal) and arg == "--session":
             index += 1
             if index >= len(args) or session_id is not None:
                 raise PortalError("invalid_usage", _ANSWER_USAGE)
@@ -2988,17 +2983,17 @@ def _parse_permit_args(args):
     index = 0
     while index < len(args):
         arg = args[index]
-        if arg == "--decision":
+        if not isinstance(arg, _Literal) and arg == "--decision":
             index += 1
             if index >= len(args) or decision is not None:
                 raise PortalError("invalid_usage", _PERMIT_USAGE)
             decision = args[index]
-        elif arg == "--message":
+        elif not isinstance(arg, _Literal) and arg == "--message":
             index += 1
             if index >= len(args) or message is not None:
                 raise PortalError("invalid_usage", _PERMIT_USAGE)
             message = args[index]
-        elif arg == "--session":
+        elif not isinstance(arg, _Literal) and arg == "--session":
             index += 1
             if index >= len(args) or session_id is not None:
                 raise PortalError("invalid_usage", _PERMIT_USAGE)
