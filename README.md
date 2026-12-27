@@ -143,7 +143,7 @@ Ele precisa de:
   <https://opencode.ai/docs/cli/web/>.
 - **Acesso a partir do cliente:** rede privada/LAN/VPN (por exemplo, Tailscale) ou um
   túnel público via [OpenTunnel](https://github.com/anomalyco/opentunnel). O túnel é
-  público: proteja o host com o password e rotacione o token quando necessário; desligue
+  público: proteja o host com senha e rotacione o token quando necessário; desligue
   o túnel quando não estiver em uso.
 
 O host **não precisa** de `oc-portal`, desta skill nem deste comando: a paridade de
