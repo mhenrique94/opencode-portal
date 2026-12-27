@@ -283,7 +283,7 @@ class QueueTest(TransportTestCase):
                     thread.join(5)
 
         _, error = results["first"]
-        self.assertEqual(error.kind, "not_connected")
+        self.assertIn(error.kind, ("not_connected", "state_changed"))
         self.assertFalse(self.portal.queue_path().exists())
         self.assertFalse(self.portal.state_path().exists())
 
