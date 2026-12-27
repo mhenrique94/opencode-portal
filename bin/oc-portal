@@ -28,6 +28,10 @@ LIST_CONNECT_TIMEOUT = 2
 LIST_TOTAL_TIMEOUT = 4
 _TRANSPORT_TIMEOUT = 30
 _TRANSPORT_FORMS_TIMEOUT = 60
+_POLL_INTERVAL = 1
+_WAIT_TIMEOUT = object()
+_WAIT_FALLBACK = object()
+_BACKGROUND_JOB_KINDS = ("shell", "image", "video", "codemode")
 _SESSION_NOT_FOUND_MESSAGE = (
     "a sessão ativa não existe mais no host; use `off` e selecione outra."
 )
@@ -1475,6 +1479,106 @@ def _global_forms(state, directory):
     return [item for item in data if isinstance(item, dict)]
 
 
+def _optional_probe(state, path, route, action, unavailable):
+    if unavailable is not None and route in unavailable:
+        return None
+    status, body = _transport_call(
+        state, "GET", path, action=action, timeout=_TRANSPORT_TIMEOUT
+    )
+    if status in (404, 503):
+        if unavailable is not None:
+            unavailable.add(route)
+        print(f"aviso: {route} indisponível; seguindo sem ele.", file=sys.stderr)
+        return None
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+    return decode_json_response(status, body)
+
+
+def running_jobs(state, session_id, prompt_created_at=None, *, unavailable=None):
+    path = "/api/experimental/job?" + urlencode(
+        {"sessionID": session_id, "descendants": "true"}
+    )
+    payload = _optional_probe(
+        state,
+        path,
+        "/api/experimental/job",
+        "consultar os jobs do host",
+        unavailable,
+    )
+    if payload is None:
+        return []
+    jobs = []
+    for item in _payload_list(payload, "/api/experimental/job"):
+        if not isinstance(item, dict) or item.get("status") != "running":
+            continue
+        if prompt_created_at is not None:
+            started = _nested_dict(item, "time").get("started")
+            if isinstance(started, bool) or not isinstance(started, (int, float)):
+                continue
+            if started < prompt_created_at:
+                continue
+        jobs.append(item)
+    return jobs
+
+
+def inbox_pending(state, session_id, prompt_created_at=None, *, unavailable=None):
+    path = f"/api/session/{session_id}/inbox"
+    payload = _optional_probe(
+        state,
+        path,
+        f"/api/session/{{id}}/inbox",
+        "consultar a inbox do host",
+        unavailable,
+    )
+    if payload is None:
+        return False
+    for item in _payload_list(payload, "/api/session/{id}/inbox"):
+        if isinstance(item, dict) and _message_is_new(
+            item, prompt_created_at=prompt_created_at
+        ):
+            return True
+    return False
+
+
+def active_sessions(state, session_id, child_ids=(), *, unavailable=None):
+    payload = _optional_probe(
+        state,
+        "/api/session/active",
+        "/api/session/active",
+        "consultar as sessões ativas do host",
+        unavailable,
+    )
+    if payload is None:
+        return []
+    data = _payload_dict(payload, "/api/session/active")
+    relevant = {session_id}
+    relevant.update(child for child in child_ids if isinstance(child, str))
+    return [key for key in data if key in relevant]
+
+
+def _partition_jobs(jobs):
+    background = []
+    blocking = []
+    children = []
+    for item in jobs:
+        kind = item.get("kind")
+        if kind in _BACKGROUND_JOB_KINDS:
+            job_id = item.get("id")
+            if isinstance(job_id, str) and job_id:
+                entry = {"kind": kind, "id": job_id}
+                title = item.get("title")
+                if isinstance(title, str) and title:
+                    entry["title"] = title
+                background.append(entry)
+        else:
+            blocking.append(item)
+        child = item.get("childSessionID")
+        if isinstance(child, str):
+            children.append(child)
+    return background, blocking, children
+
+
 def _auto_approve_permission(state, permission):
     request_id = permission.get("id")
     session_id = permission.get("sessionID")
@@ -1735,6 +1839,83 @@ def admit_prompt(state, text, retry=False):
     }
 
 
+def _wait_once(state, session_id):
+    path = f"/api/experimental/session/{session_id}/wait"
+    try:
+        status, body = _transport_call(
+            state,
+            "POST",
+            path,
+            action="aguardar o término do turno no host",
+            timeout=_TRANSPORT_TIMEOUT,
+        )
+    except PortalError as error:
+        if error.kind == "timeout":
+            return _WAIT_TIMEOUT
+        raise
+    if status == 204:
+        return None
+    if status in (404, 503):
+        print(
+            "aviso: /wait indisponível; usando polling da sessão a cada 1 s.",
+            file=sys.stderr,
+        )
+        return _WAIT_FALLBACK
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+    return None
+
+
+def _session_idle_now(state, session_id):
+    session = _transport_json(
+        state,
+        "GET",
+        f"/api/session/{session_id}",
+        action="consultar a sessão no host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    return not is_busy(_payload_dict(session, "/api/session"))
+
+
+def wait_for_completion(
+    state, session_id, prompt_created_at=None, baseline_idle_id=None
+):
+    _require_active_state(state)
+    unavailable = set()
+    children = set()
+    use_wait = True
+    while True:
+        if use_wait:
+            outcome = _wait_once(state, session_id)
+            if outcome is _WAIT_TIMEOUT:
+                continue
+            if outcome is _WAIT_FALLBACK:
+                use_wait = False
+        if not use_wait and not _session_idle_now(state, session_id):
+            time.sleep(_POLL_INTERVAL)
+            continue
+        jobs = running_jobs(
+            state, session_id, prompt_created_at, unavailable=unavailable
+        )
+        background, blocking, new_children = _partition_jobs(jobs)
+        children.update(new_children)
+        if (
+            not blocking
+            and not inbox_pending(
+                state, session_id, prompt_created_at, unavailable=unavailable
+            )
+            and not active_sessions(
+                state, session_id, children, unavailable=unavailable
+            )
+        ):
+            idle = idle_message(
+                session_id, prompt_created_at, baseline_idle_id, state=state
+            )
+            if idle is not None:
+                return {"idle": idle, "background": background}
+        time.sleep(_POLL_INTERVAL)
+
+
 def send_prompt(state, text, retry=False):
     admission = admit_prompt(state, text, retry=retry)
     if admission.get("queued"):
@@ -1742,11 +1923,8 @@ def send_prompt(state, text, retry=False):
     session_id = admission["sessionID"]
     prompt_created = admission["promptCreatedAt"]
     baseline = admission["baselineID"]
-    while True:
-        idle = idle_message(session_id, prompt_created, state=state)
-        if idle is not None:
-            break
-        time.sleep(1)
+    completion = wait_for_completion(state, session_id, prompt_created)
+    idle = completion["idle"]
     idle_created = _nested_dict(idle, "time").get("created")
     idle_created_at = (
         idle_created
@@ -1761,7 +1939,7 @@ def send_prompt(state, text, retry=False):
         state=state,
     )
     queue_remove(admission["id"])
-    return {"text": text_out, "background": []}
+    return {"text": text_out, "background": completion["background"]}
 
 
 def _structured_error_message(value):
