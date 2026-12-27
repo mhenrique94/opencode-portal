@@ -1,7 +1,29 @@
 # Portal — ponte remota entre instâncias OpenCode
 
+[![tests](https://github.com/mhenrique94/opencode-portal/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/mhenrique94/opencode-portal/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)
+
 Assuma uma sessão aberta em outra instância do OpenCode — por exemplo, o desktop — e
 continue a conversa neste chat, como se ela estivesse aqui.
+
+## Índice
+
+- [O que é](#o-que-é)
+- [Início rápido](#início-rápido)
+- [Como funciona](#como-funciona)
+- [Requisitos](#requisitos)
+- [Instalação](#instalação)
+- [Uso](#uso)
+- [Doctor](#doctor)
+- [Segurança](#segurança)
+- [Limitações](#limitações)
+- [Troubleshooting](#troubleshooting)
+- [Desenvolvimento](#desenvolvimento)
+- [Como contribuir](#como-contribuir)
+- [Smoke](#smoke)
+- [Status](#status)
+- [Licença](#licença)
 
 ## O que é
 
@@ -17,6 +39,27 @@ local. Ele conecta este chat a uma instância remota do OpenCode para:
 
 Quem executa o trabalho — LLM, ferramentas, leitura e escrita de arquivos — é o **host**.
 O cliente local só envia a mensagem e mostra o resultado.
+
+## Início rápido
+
+1. Clone o repositório e crie os três symlinks — veja [Instalação](#instalação).
+2. Anexe o [bloco global do AGENTS.md](#bloco-global-do-agentsmd) ao
+   `~/.config/opencode/AGENTS.md`.
+3. No host, gere um link de pareamento (`opencode pair` ou `opencode pair --remote`) e
+   pareie passando o link pelo `stdin`:
+   ```bash
+   oc-portal pair <alias> < link.txt
+   ```
+4. Escolha a instância e a sessão:
+   ```bash
+   oc-portal list --json
+   oc-portal sessions <alias> --json
+   oc-portal use <alias> <sessionID>
+   # ou crie uma sessão em uma pasta do host:
+   oc-portal use <alias> --new-dir <caminho-absoluto-do-host>
+   ```
+5. No chat, use “conecte ao `<alias>`”, envie mensagens normalmente ou rode
+   `/portal <comando> <args>`.
 
 ## Como funciona
 
