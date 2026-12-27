@@ -39,8 +39,15 @@ class MockPortalServer(ThreadingHTTPServer):
     def add_route(self, method, path, handler):
         self.routes[(method.upper(), path)] = handler
 
-    def add_raw_route(self, method, path, status, body, content_type="text/html"):
-        self.raw_routes[(method.upper(), path)] = (status, body, content_type)
+    def add_raw_route(
+        self, method, path, status, body, content_type="text/html", headers=None
+    ):
+        self.raw_routes[(method.upper(), path)] = (
+            status,
+            body,
+            content_type,
+            headers or {},
+        )
 
     def record(self, method, path, raw_path):
         with self.lock:
@@ -76,8 +83,8 @@ class MockPortalHandler(BaseHTTPRequestHandler):
             return
         raw = self.server.raw_routes.get((method, path))
         if raw is not None:
-            status, body, content_type = raw
-            self._send_raw(status, body, content_type)
+            status, body, content_type, extra_headers = raw
+            self._send_raw(status, body, content_type, extra_headers)
             return
         handler = self.server.routes.get((method, path))
         if handler is None:
@@ -107,10 +114,12 @@ class MockPortalHandler(BaseHTTPRequestHandler):
         data = json.dumps(payload).encode("utf-8")
         self._send_raw(status, data, "application/json")
 
-    def _send_raw(self, status, data, content_type):
+    def _send_raw(self, status, data, content_type, extra_headers=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
