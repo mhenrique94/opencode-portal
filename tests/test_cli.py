@@ -2,6 +2,7 @@ import io
 import json
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from cli_base import PortalCliTestCase, server_base
@@ -24,6 +25,19 @@ class VersionTest(unittest.TestCase):
             code = self.portal.main(["--version"])
         self.assertEqual(code, 0)
         self.assertEqual(stdout.getvalue(), f"oc-portal {self.portal.VERSION}\n")
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_main_version_json_is_single_document(self):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = self.portal.main(["--version", "--json"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads(stdout.getvalue()),
+            {"ok": True, "version": self.portal.VERSION},
+        )
         self.assertEqual(stderr.getvalue(), "")
 
 
@@ -148,6 +162,26 @@ class DispatchTest(PortalCliTestCase):
         code, out, _ = self.run_cli(["--json", "send", "--", "--retry"], stdin_text="oi")
         self.assertEqual(code, 2)
         self.assertEqual(json.loads(out)["error"]["kind"], "invalid_usage")
+
+    def test_repeated_limit_is_invalid_usage(self):
+        code, out, _ = self.run_cli(
+            ["sessions", "desktop", "--limit", "1", "--limit", "2", "--json"]
+        )
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["kind"], "invalid_usage")
+
+    def test_missing_python_is_missing_dependency(self):
+        with mock.patch.object(self.portal.sys, "version_info", (3, 9, 0)):
+            code, out, err = self.run_cli(["--version", "--json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["kind"], "missing_dependency")
+        self.assertEqual(err, "")
+
+    def test_missing_fcntl_is_missing_dependency(self):
+        with mock.patch.object(self.portal, "fcntl", None):
+            code, out, _ = self.run_cli(["status", "--json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["kind"], "missing_dependency")
 
     def test_stdin_is_read_by_the_command(self):
         server = self.start()

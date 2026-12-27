@@ -13,6 +13,14 @@ class ValidationTest(unittest.TestCase):
             func(value)
         self.assertEqual(ctx.exception.kind, kind)
 
+    def test_is_number_rejects_bool(self):
+        self.assertTrue(self.portal._is_number(1))
+        self.assertTrue(self.portal._is_number(1.5))
+        self.assertFalse(self.portal._is_number(True))
+        self.assertFalse(self.portal._is_number(False))
+        self.assertFalse(self.portal._is_number("1"))
+        self.assertFalse(self.portal._is_number(None))
+
     def test_alias_accepts_lowercase_slug(self):
         for alias in ("a", "0", "desktop", "a1-b2-c3"):
             with self.subTest(alias=alias):

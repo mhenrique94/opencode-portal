@@ -1,6 +1,7 @@
 import json
 import re
 import unittest
+import urllib.error
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -253,6 +254,25 @@ class NewDirTest(PortalCliTestCase):
         self.assertEqual(json.loads(out)["sessionID"], created_id)
         self.assertEqual([item["id"] for item in self.created], [created_id])
         self.assertFalse(self.portal.queue_path().exists())
+
+    def test_non_timeout_errors_remove_session_item(self):
+        server = self.start()
+        self.connect(server)
+        self.add_fs_list(server)
+        cases = (
+            ("offline", {"side_effect": urllib.error.URLError("sem rede")}, 3, "offline"),
+            ("unauthorized", {"return_value": (401, b"")}, 3, "unauthorized"),
+            ("http_500", {"return_value": (500, b"")}, 4, "remote_error"),
+        )
+        for name, patch_kwargs, expected_code, expected_kind in cases:
+            with self.subTest(name=name):
+                with mock.patch.object(self.portal, "http_post_json", **patch_kwargs):
+                    code, out, _ = self.run_cli(
+                        ["use", "desktop", "--new-dir", "/srv/novo", "--json"]
+                    )
+                self.assertEqual(code, expected_code)
+                self.assertEqual(json.loads(out)["error"]["kind"], expected_kind)
+                self.assertFalse(self.portal.queue_path().exists())
 
     def test_retry_without_item_is_invalid_usage(self):
         server = self.start()

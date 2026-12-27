@@ -87,6 +87,23 @@ class ListTest(PortalCliTestCase):
         self.assertEqual(item["status"], "offline")
         self.assertIn("timeout", item["error"])
 
+    def test_info_request_uses_four_second_timeout(self):
+        seen = {}
+
+        def fake_get(path, **kwargs):
+            seen["path"] = path
+            seen["timeout"] = kwargs["timeout"]
+            return 200, b'{"hostname": "mock-host", "version": "2.5.1"}'
+
+        with mock.patch.object(self.portal, "http_get", side_effect=fake_get):
+            info = self.portal._request_info(
+                "http://127.0.0.1:1", "desktop", token=FIXTURE_TOKEN
+            )
+
+        self.assertEqual(seen["path"], "/api/info")
+        self.assertEqual(seen["timeout"], 4)
+        self.assertEqual(info["hostname"], "mock-host")
+
     def test_closed_port_is_offline_and_exit_is_zero(self):
         self.add_instance("desktop", closed_base(), token=FIXTURE_TOKEN)
 

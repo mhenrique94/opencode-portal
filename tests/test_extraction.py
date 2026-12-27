@@ -231,7 +231,7 @@ class ExtractionTest(PortalCliTestCase):
         self.assertIn("filtro", warning)
         self.assertIn("filtro", stderr)
 
-    def test_missing_finish_returns_text_with_warning(self):
+    def test_missing_finish_returns_text_without_warning(self):
         server = self.start()
         self.connect(server)
         self.add_messages(
@@ -243,8 +243,8 @@ class ExtractionTest(PortalCliTestCase):
 
         self.assertIsNone(error)
         self.assertEqual(result, "sem finish")
-        self.assertIn("finish", warning)
-        self.assertIn("finish", stderr)
+        self.assertIsNone(warning)
+        self.assertEqual(stderr, "")
 
     def test_finish_error_is_remote_error(self):
         server = self.start()

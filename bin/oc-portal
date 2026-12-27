@@ -3,7 +3,6 @@
 
 import base64
 import datetime
-import fcntl
 import hashlib
 import http.client
 import ipaddress
@@ -22,9 +21,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - cliente Linux
+    fcntl = None
+
 VERSION = "0.1.0"
 
-LIST_CONNECT_TIMEOUT = 2
+LIST_CONNECT_TIMEOUT = 4
 LIST_TOTAL_TIMEOUT = 4
 _TRANSPORT_TIMEOUT = 30
 _TRANSPORT_FORMS_TIMEOUT = 60
@@ -151,6 +155,19 @@ _EXIT_CODES = {
     "internal_error": 4,
     "timeout": 5,
 }
+
+
+def _preflight():
+    if sys.version_info < (3, 10):
+        raise PortalError(
+            "missing_dependency",
+            "Python 3.10+ é necessário para executar o oc-portal.",
+        )
+    if fcntl is None:
+        raise PortalError(
+            "missing_dependency",
+            "cliente requer Linux/POSIX (módulo fcntl ausente).",
+        )
 
 
 def _require_text(value, field):
@@ -607,21 +624,16 @@ def _load_json(path, default, error_message):
 
 
 @contextmanager
-def _chat_lock(key=None):
-    directory = _ensure_data_dir()
-    chat = key if isinstance(key, str) and key else state_key()
-    path = directory / f".state-{chat}.lock"
+def _file_lock(path, open_message, lock_message):
     try:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
-        raise PortalError(
-            "invalid_state", "não foi possível abrir o lock do chat."
-        ) from None
+        raise PortalError("invalid_state", open_message) from None
     try:
         _secure_lock_fd(
             fd,
-            "lock do chat com permissões inseguras; não foi possível corrigir "
-            "para 0600.",
+            "arquivo de lock com permissões inseguras; não foi possível "
+            "corrigir para 0600.",
         )
     except PortalError:
         os.close(fd)
@@ -630,9 +642,7 @@ def _chat_lock(key=None):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
         except OSError:
-            raise PortalError(
-                "invalid_state", "não foi possível obter o lock do chat."
-            ) from None
+            raise PortalError("invalid_state", lock_message) from None
         yield
     finally:
         try:
@@ -643,38 +653,28 @@ def _chat_lock(key=None):
 
 
 @contextmanager
+def _chat_lock(key=None):
+    directory = _ensure_data_dir()
+    chat = key if isinstance(key, str) and key else state_key()
+    path = directory / f".state-{chat}.lock"
+    with _file_lock(
+        path,
+        "não foi possível abrir o lock do chat.",
+        "não foi possível obter o lock do chat.",
+    ):
+        yield
+
+
+@contextmanager
 def _registry_lock():
     directory = _ensure_data_dir()
     path = directory / ".registry.lock"
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError:
-        raise PortalError(
-            "invalid_state", "não foi possível abrir o lock do registro."
-        ) from None
-    try:
-        _secure_lock_fd(
-            fd,
-            "lock do registro com permissões inseguras; não foi possível "
-            "corrigir para 0600.",
-        )
-    except PortalError:
-        os.close(fd)
-        raise
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        except OSError:
-            raise PortalError(
-                "invalid_state", "não foi possível bloquear o registro."
-            ) from None
+    with _file_lock(
+        path,
+        "não foi possível abrir o lock do registro.",
+        "não foi possível bloquear o registro.",
+    ):
         yield
-    finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        os.close(fd)
 
 
 def registry_load():
@@ -1035,7 +1035,7 @@ def _enqueue_item(state, kind, item_id, text_hash, *, extra=None):
         _queue_wait_turn(state, item_id)
         precheck_session(state)
     except PortalError as error:
-        if error.kind in ("question", "permission_required"):
+        if error.kind in ("question", "permission_required", "busy"):
             queue_remove(item_id)
         elif error.kind not in ("state_changed", "not_connected"):
             _queue_mark_failed(item_id)
@@ -1120,7 +1120,7 @@ def http_request(method, path, body=None, *, base_url, alias, timeout=30, token=
         raise PortalError("invalid_usage", "URL base ausente.")
     if body is not None and not isinstance(body, (bytes, bytearray)):
         raise PortalError("invalid_usage", "corpo HTTP deve ser bytes.")
-    if not isinstance(timeout, (int, float)) or timeout <= 0:
+    if not _is_number(timeout) or timeout <= 0:
         raise PortalError("invalid_usage", "timeout HTTP inválido.")
     if token is None:
         token = token_read(alias)
@@ -1502,6 +1502,18 @@ def _instance_url(alias):
     return url
 
 
+def _raise_mapped_http_error(error, *, action, invalid_url_message):
+    if isinstance(error, TimeoutError):
+        raise PortalError("timeout", f"timeout ao {action}.") from None
+    if isinstance(error, ValueError):
+        raise PortalError("invalid_state", invalid_url_message) from None
+    if isinstance(error, (urllib.error.URLError, http.client.HTTPException, OSError)):
+        raise PortalError(
+            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
+        ) from None
+    raise error
+
+
 def _remote_call(alias, path, data=None):
     url = _instance_url(alias)
     action = "consultar o host" if data is None else "enviar para o host"
@@ -1510,27 +1522,15 @@ def _remote_call(alias, path, data=None):
             status, body = http_get(path, base_url=url, alias=alias)
         else:
             status, body = http_post_json(path, data, base_url=url, alias=alias)
-    except TimeoutError:
-        raise PortalError("timeout", f"timeout ao {action}.") from None
-    except ValueError:
-        raise PortalError(
-            "invalid_state", f"URL inválida no registro de `{alias}`; refaça o pareamento."
-        ) from None
-    except (urllib.error.URLError, http.client.HTTPException, OSError):
-        raise PortalError(
-            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
-        ) from None
+    except Exception as error:
+        _raise_mapped_http_error(
+            error,
+            action=action,
+            invalid_url_message=f"URL inválida no registro de `{alias}`; refaça o pareamento.",
+        )
     if status in (401, 403) or not 200 <= status < 300:
         _raise_for_http_error(status, path)
     return decode_json_response(status, body)
-
-
-def _remote_json(alias, path):
-    return _remote_call(alias, path)
-
-
-def _remote_post(alias, path, data):
-    return _remote_call(alias, path, data)
 
 
 def _active_base_url(state):
@@ -1566,16 +1566,12 @@ def _transport_call(state, method, path, data=None, *, action, timeout):
             alias=alias,
             timeout=timeout,
         )
-    except TimeoutError:
-        raise PortalError("timeout", f"timeout ao {action}.") from None
-    except ValueError:
-        raise PortalError(
-            "invalid_state", "URL inválida no estado ativo; refaça o pareamento."
-        ) from None
-    except (urllib.error.URLError, http.client.HTTPException, OSError):
-        raise PortalError(
-            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
-        ) from None
+    except Exception as error:
+        _raise_mapped_http_error(
+            error,
+            action=action,
+            invalid_url_message="URL inválida no estado ativo; refaça o pareamento.",
+        )
 
 
 def _error_message(body):
@@ -1629,17 +1625,21 @@ def _payload_dict(payload, route):
     return data
 
 
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _message_is_new(item, baseline_id=None, prompt_created_at=None, before_ms=None):
     if baseline_id is not None and item.get("id") == baseline_id:
         return False
-    created = _nested_dict(item, "time").get("created")
+    created = _time_value(item, "created")
     if prompt_created_at is not None:
-        if isinstance(created, bool) or not isinstance(created, (int, float)):
+        if not _is_number(created):
             return False
         if created < prompt_created_at:
             return False
     if before_ms is not None:
-        if isinstance(created, bool) or not isinstance(created, (int, float)):
+        if not _is_number(created):
             return False
         if created > before_ms:
             return False
@@ -1669,22 +1669,25 @@ def _raise_transport_error(status, body, path):
     )
 
 
+def _require_transport_success(status, body, path):
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+
+
 def _transport_json(state, method, path, data=None, *, action, timeout=_TRANSPORT_TIMEOUT):
     status, body = _transport_call(
         state, method, path, data, action=action, timeout=timeout
     )
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return decode_json_response(status, body)
 
 
 def is_busy(session):
-    times = _nested_dict(session, "time")
-    busy = times.get("busy")
-    if isinstance(busy, bool) or not isinstance(busy, (int, float)):
+    busy = _time_value(session, "busy")
+    if not _is_number(busy):
         return False
-    idle = times.get("idle")
-    if isinstance(idle, bool) or not isinstance(idle, (int, float)):
+    idle = _time_value(session, "idle")
+    if not _is_number(idle):
         return True
     return busy > idle
 
@@ -1711,8 +1714,7 @@ def _child_session_ids(state, session_id):
                 file=sys.stderr,
             )
             break
-        if not 200 <= status < 300:
-            _raise_transport_error(status, body, path)
+        _require_transport_success(status, body, path)
         data = _payload_list(
             decode_json_response(status, body), "/api/session (filhas)"
         )
@@ -1722,7 +1724,7 @@ def _child_session_ids(state, session_id):
             child_id = item.get("id")
             if not isinstance(child_id, str) or not child_id or child_id in seen:
                 continue
-            if _nested_dict(item, "time").get("archived"):
+            if _time_value(item, "archived"):
                 continue
             seen.add(child_id)
             found.append(child_id)
@@ -1751,8 +1753,7 @@ def _session_list_field(state, session_id, field, *, target):
             file=sys.stderr,
         )
         return []
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     data = _payload_list(
         decode_json_response(status, body), f"/api/session/{{id}}/{field}"
     )
@@ -1774,8 +1775,7 @@ def _global_forms(state, directory):
             file=sys.stderr,
         )
         return []
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     data = _payload_list(decode_json_response(status, body), "/api/form")
     return [item for item in data if isinstance(item, dict)]
 
@@ -1791,8 +1791,7 @@ def _optional_probe(state, path, route, action, unavailable):
             unavailable.add(route)
         print(f"aviso: {route} indisponível; seguindo sem ele.", file=sys.stderr)
         return None
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return decode_json_response(status, body)
 
 
@@ -1814,8 +1813,8 @@ def running_jobs(state, session_id, prompt_created_at=None, *, unavailable=None)
         if not isinstance(item, dict) or item.get("status") != "running":
             continue
         if prompt_created_at is not None:
-            started = _nested_dict(item, "time").get("started")
-            if isinstance(started, bool) or not isinstance(started, (int, float)):
+            started = _time_value(item, "started")
+            if not _is_number(started):
                 continue
             if started < prompt_created_at:
                 continue
@@ -1984,8 +1983,7 @@ def form_reply(state, session_id, form_id, answer):
         if detail:
             message = f"{message}: {detail}"
         raise PortalError("invalid_answer", f"{message}.", status)
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return False
 
 
@@ -2008,8 +2006,7 @@ def permission_reply(state, session_id, request_id, decision, message=None):
     )
     if status in (404, 409):
         return True
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return False
 
 
@@ -2083,10 +2080,7 @@ def admit_prompt(state, text, retry=False):
         elif retry_item is not None:
             before = retry_item.get("promptCreatedAt")
             before_ms = (
-                before
-                if isinstance(before, (int, float))
-                and not isinstance(before, bool)
-                else None
+                before if _is_number(before) else None
             )
             baseline_id = _latest_assistant_id_before(
                 state, session_id, before_ms=before_ms
@@ -2129,26 +2123,36 @@ def admit_prompt(state, text, retry=False):
     }
 
 
-def _latest_assistant_id_before(state, session_id, before_ms=None):
-    limit = 20 if before_ms is not None else 1
+def _transport_messages(state, session_id, message_type, *, limit, action, route):
     path = (
         f"/api/session/{session_id}/message?"
-        + urlencode({"type": "assistant", "order": "desc", "limit": limit})
+        + urlencode({"type": message_type, "order": "desc", "limit": limit})
     )
     payload = _transport_json(
         state,
         "GET",
         path,
-        action="consultar o baseline no host",
+        action=action,
         timeout=_TRANSPORT_TIMEOUT,
     )
-    data = _payload_list(payload, "/api/session/{id}/message")
+    return _payload_list(payload, route)
+
+
+def _latest_assistant_id_before(state, session_id, before_ms=None):
+    data = _transport_messages(
+        state,
+        session_id,
+        "assistant",
+        limit=20 if before_ms is not None else 1,
+        action="consultar o baseline no host",
+        route="/api/session/{id}/message",
+    )
     for item in data:
         if not isinstance(item, dict):
             continue
         if before_ms is not None:
-            created = _nested_dict(item, "time").get("created")
-            if isinstance(created, bool) or not isinstance(created, (int, float)):
+            created = _time_value(item, "created")
+            if not _is_number(created):
                 continue
             if created >= before_ms:
                 continue
@@ -2158,45 +2162,35 @@ def _latest_assistant_id_before(state, session_id, before_ms=None):
 
 
 def _baseline_assistant_with_time(state, session_id):
-    path = (
-        f"/api/session/{session_id}/message?"
-        + urlencode({"type": "assistant", "order": "desc", "limit": 1})
-    )
-    payload = _transport_json(
+    data = _transport_messages(
         state,
-        "GET",
-        path,
+        session_id,
+        "assistant",
+        limit=1,
         action="consultar o baseline no host",
-        timeout=_TRANSPORT_TIMEOUT,
+        route="/api/session/{id}/message",
     )
-    data = _payload_list(payload, "/api/session/{id}/message")
     for item in data:
         if not isinstance(item, dict):
             continue
         message_id = item.get("id")
-        created = _nested_dict(item, "time").get("created")
+        created = _time_value(item, "created")
         return (
             message_id if isinstance(message_id, str) and message_id else None,
-            created
-            if isinstance(created, (int, float)) and not isinstance(created, bool)
-            else None,
+            created if _is_number(created) else None,
         )
     return None, None
 
 
 def _latest_idle_id(state, session_id):
-    path = (
-        f"/api/session/{session_id}/message?"
-        + urlencode({"type": "idle", "order": "desc", "limit": 1})
-    )
-    payload = _transport_json(
+    data = _transport_messages(
         state,
-        "GET",
-        path,
+        session_id,
+        "idle",
+        limit=1,
         action="consultar o baseline de idle no host",
-        timeout=_TRANSPORT_TIMEOUT,
+        route="/api/session/{id}/message (idle)",
     )
-    data = _payload_list(payload, "/api/session/{id}/message (idle)")
     for item in data:
         if not isinstance(item, dict):
             continue
@@ -2223,12 +2217,11 @@ def transport_prompt(state, session_id, text, message_id):
             f"o host recusou o prompt por conflito{suffix}; envie novamente.",
             409,
         )
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     payload = decode_json_response(status, body)
     data = _payload_dict(payload, "/api/session/{id}/prompt")
-    created = _nested_dict(data, "time").get("created")
-    if isinstance(created, bool) or not isinstance(created, (int, float)):
+    created = _time_value(data, "created")
+    if not _is_number(created):
         raise PortalError("remote_error", "resposta inválida de /api/session/{id}/prompt.")
     return {
         "id": data.get("id"),
@@ -2265,8 +2258,7 @@ def transport_command(state, session_id, name, text):
             "envie a tarefa como prompt natural.",
             404,
         )
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
 
 
 def _prompt_retry_item(text_hash, session_id):
@@ -2310,8 +2302,7 @@ def _wait_once(state, session_id):
             file=sys.stderr,
         )
         return _WAIT_FALLBACK
-    if not 200 <= status < 300:
-        _raise_transport_error(status, body, path)
+    _require_transport_success(status, body, path)
     return None
 
 
@@ -2381,13 +2372,8 @@ def _finish_submission_text(
     state, session_id, baseline, prompt_created, completion, pending_id
 ):
     idle = completion["idle"]
-    idle_created = _nested_dict(idle, "time").get("created")
-    idle_created_at = (
-        idle_created
-        if isinstance(idle_created, (int, float))
-        and not isinstance(idle_created, bool)
-        else None
-    )
+    idle_created = _time_value(idle, "created")
+    idle_created_at = idle_created if _is_number(idle_created) else None
     text_out, _ = last_assistant_text(
         session_id,
         baseline,
@@ -2606,8 +2592,6 @@ def last_assistant_text(
                 "a resposta do host passou pelo filtro de conteúdo "
                 "(finish:content-filter)."
             )
-        elif finish is None:
-            warning = "mensagem do host sem finish; usando a resposta com texto."
         if warning:
             print(f"aviso: {warning}", file=sys.stderr)
         return joined, warning
@@ -2733,7 +2717,7 @@ def permit_request(request_id, decision, message=None, session_id=None):
 
 
 def _format_millis(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if not _is_number(value):
         return "-"
     try:
         moment = datetime.datetime.fromtimestamp(
@@ -2749,6 +2733,14 @@ def _nested_dict(value, key):
     return nested if isinstance(nested, dict) else {}
 
 
+def _time_value(value, key):
+    return _nested_dict(value, "time").get(key)
+
+
+def _location_directory(value):
+    return _nested_dict(value, "location").get("directory")
+
+
 def sessions_for(alias, limit=_SESSIONS_DEFAULT_LIMIT):
     if isinstance(limit, bool) or not isinstance(limit, int):
         raise PortalError("invalid_usage", "limit deve ser um inteiro.")
@@ -2761,7 +2753,7 @@ def sessions_for(alias, limit=_SESSIONS_DEFAULT_LIMIT):
             "limit": limit,
         }
     )
-    payload = _remote_json(alias, f"/api/session?{query}")
+    payload = _remote_call(alias, f"/api/session?{query}")
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
         raise PortalError("remote_error", "resposta inválida de /api/session.")
@@ -2774,15 +2766,13 @@ def sessions_for(alias, limit=_SESSIONS_DEFAULT_LIMIT):
         created = times.get("created")
         updated = times.get("updated")
         project_id = item.get("projectID")
-        has_updated = isinstance(updated, (int, float)) and not isinstance(
-            updated, bool
-        )
+        has_updated = _is_number(updated)
         sessions.append(
             {
                 "id": item.get("id") if isinstance(item.get("id"), str) else "",
                 "title": title if isinstance(title, str) else None,
-                "directory": _nested_dict(item, "location").get("directory") or "",
-                "created": created if isinstance(created, (int, float)) else 0,
+                "directory": _location_directory(item) or "",
+                "created": created if _is_number(created) else 0,
                 "updated": updated if has_updated else None,
                 "projectID": project_id if isinstance(project_id, str) else "",
             }
@@ -2806,7 +2796,7 @@ def _print_sessions(sessions, json_mode):
 
 
 def projects_for(alias):
-    payload = _remote_json(alias, "/api/project?archived=false")
+    payload = _remote_call(alias, "/api/project?archived=false")
     if not isinstance(payload, list):
         raise PortalError("remote_error", "resposta inválida de /api/project.")
     projects = []
@@ -2815,13 +2805,13 @@ def projects_for(alias):
             continue
         name = item.get("name")
         canonical = item.get("canonical")
-        active = _nested_dict(item, "time").get("active")
+        active = _time_value(item, "active")
         projects.append(
             {
                 "id": item.get("id") if isinstance(item.get("id"), str) else "",
                 "name": name if isinstance(name, str) else None,
                 "canonical": canonical if isinstance(canonical, str) else "",
-                "active": active if isinstance(active, (int, float)) else 0,
+                "active": active if _is_number(active) else 0,
             }
         )
     projects.sort(key=lambda project: project["active"], reverse=True)
@@ -2915,7 +2905,7 @@ def _doctor_get(alias, state, path):
         return _transport_json(
             state, "GET", path, action="consultar o host"
         )
-    return _remote_json(alias, path)
+    return _remote_call(alias, path)
 
 
 def _host_portal_names(alias, state, route, directory):
@@ -3022,7 +3012,7 @@ def _last_path_component(path):
 def _browse_location(payload):
     if not isinstance(payload, dict):
         raise PortalError("remote_error", "resposta inválida de /api/fs/list.")
-    directory = _nested_dict(payload, "location").get("directory")
+    directory = _location_directory(payload)
     if not isinstance(directory, str) or not directory:
         raise PortalError(
             "remote_error", "resposta de /api/fs/list sem location.directory."
@@ -3043,7 +3033,7 @@ def browse(alias, path=None):
     if path is not None and is_absolute_host_path(path):
         current = _normalize_path(path)
     else:
-        payload = _remote_json(alias, "/api/fs/list")
+        payload = _remote_call(alias, "/api/fs/list")
         directory = _browse_location(payload)
         current = (
             _normalize_path(directory)
@@ -3051,7 +3041,7 @@ def browse(alias, path=None):
             else _resolve_host_path(directory, path)
         )
     if payload is None or path is not None:
-        payload = _remote_json(
+        payload = _remote_call(
             alias, "/api/fs/list?" + urlencode({"path": current})
         )
     directory = _browse_location(payload)
@@ -3107,7 +3097,7 @@ def _hostname_for(entry):
 
 def _session_info(alias, session_id):
     try:
-        payload = _remote_json(alias, f"/api/session/{session_id}")
+        payload = _remote_call(alias, f"/api/session/{session_id}")
     except PortalError as error:
         if error.status == 404:
             raise PortalError(
@@ -3123,7 +3113,7 @@ def _session_info(alias, session_id):
 
 
 def _session_directory(info):
-    directory = _nested_dict(info, "location").get("directory")
+    directory = _location_directory(info)
     if not isinstance(directory, str) or not directory:
         raise PortalError("remote_error", "sessão sem location.directory.")
     return directory
@@ -3176,7 +3166,7 @@ def use_session(alias, session_id, auto=True):
             "invalid_usage",
             "sessão filha não pode ser ativada; escolha a sessão-raiz.",
         )
-    if _nested_dict(info, "time").get("archived"):
+    if _time_value(info, "archived"):
         raise PortalError("invalid_usage", "sessão arquivada não pode ser ativada.")
     title = info.get("title") if isinstance(info.get("title"), str) else None
     directory = _session_directory(info)
@@ -3216,7 +3206,7 @@ def use_new_dir(alias, path, title=None, retry=False, auto=True):
             "invalid_usage",
             "--retry sem item de sessão correspondente; repita sem --retry.",
         )
-    listing = _remote_json(alias, "/api/fs/list?" + urlencode({"path": directory}))
+    listing = _remote_call(alias, "/api/fs/list?" + urlencode({"path": directory}))
     _browse_location(listing)
     if not isinstance(listing.get("data"), list):
         raise PortalError("remote_error", "resposta inválida em /api/fs/list.")
@@ -3238,19 +3228,16 @@ def use_new_dir(alias, path, title=None, retry=False, auto=True):
     if title is not None:
         body["title"] = title
     try:
-        payload = _remote_post(alias, "/api/session", body)
+        payload = _remote_call(alias, "/api/session", body)
     except PortalError as error:
-        ambiguous = error.kind in ("timeout", "offline", "unauthorized") or (
-            error.status is not None and error.status >= 500
-        )
-        if not ambiguous:
+        if error.kind != "timeout":
             queue_remove(session_id)
         raise
     info = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(info, dict) or not isinstance(info.get("id"), str):
         queue_remove(session_id)
         raise PortalError("remote_error", "resposta inválida de /api/session.")
-    response_directory = _nested_dict(info, "location").get("directory")
+    response_directory = _location_directory(info)
     if not isinstance(response_directory, str) or not response_directory:
         response_directory = directory
     response_title = info.get("title")
@@ -3290,8 +3277,9 @@ def status_snapshot():
         return None
     key, data = entry
     items = _queue_load_for(key)
-    in_flight = bool(items) and items[0].get("status") == "in_flight"
-    queued = sum(1 for item in items if item.get("status") == "queued")
+    active = _queue_active_items(items)
+    in_flight = any(item.get("status") == "in_flight" for item in active)
+    queued = sum(1 for item in active if item.get("status") == "queued")
     return {
         "alias": data["alias"],
         "sessionID": data["sessionID"],
@@ -3336,6 +3324,13 @@ def _cmd_list(args, json_mode):
     return 0
 
 
+def _take_option_value(args, index, current, usage):
+    index += 1
+    if index >= len(args) or current is not None:
+        raise PortalError("invalid_usage", usage)
+    return args[index], index
+
+
 def _parse_pair_args(args):
     alias = None
     url = None
@@ -3343,10 +3338,7 @@ def _parse_pair_args(args):
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--url":
-            index += 1
-            if index >= len(args) or url is not None:
-                raise PortalError("invalid_usage", _PAIR_USAGE)
-            url = args[index]
+            url, index = _take_option_value(args, index, url, _PAIR_USAGE)
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:
@@ -3359,9 +3351,32 @@ def _parse_pair_args(args):
     return alias, url
 
 
+def _read_pair_stdin():
+    message = "imagem/PNG não é decodificada; cole o link ou QR do `opencode pair`."
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is not None:
+        raw = stream.read()
+        trimmed = raw.lstrip()
+        if raw.startswith(b"\x89PNG\r\n\x1a\n") or trimmed.startswith(
+            (b"\x89PNG\r\n\x1a\n", b"data:image/")
+        ):
+            raise PortalError("invalid_usage", message)
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise PortalError("invalid_usage", message) from None
+    try:
+        text = sys.stdin.read()
+    except UnicodeDecodeError:
+        raise PortalError("invalid_usage", message) from None
+    if any(0xDC80 <= ord(char) <= 0xDCFF for char in text):
+        raise PortalError("invalid_usage", message)
+    return text
+
+
 def _cmd_pair(args, json_mode):
     alias, url = _parse_pair_args(args)
-    text = sys.stdin.read()
+    text = _read_pair_stdin()
     if url is None:
         entry = pair_link(alias, text)
     else:
@@ -3373,20 +3388,21 @@ def _cmd_pair(args, json_mode):
 def _parse_sessions_args(args):
     alias = None
     limit = _SESSIONS_DEFAULT_LIMIT
+    limit_seen = False
     index = 0
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--limit":
-            index += 1
-            if index >= len(args):
-                raise PortalError("invalid_usage", _SESSIONS_USAGE)
-            raw = args[index]
+            raw, index = _take_option_value(
+                args, index, limit if limit_seen else None, _SESSIONS_USAGE
+            )
             try:
                 limit = int(raw, 10)
             except (TypeError, ValueError):
                 raise PortalError(
                     "invalid_usage", "limit deve ser um inteiro."
                 ) from None
+            limit_seen = True
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:
@@ -3440,15 +3456,9 @@ def _parse_use_args(args):
             auto_seen = value
             auto = value
         elif not isinstance(arg, _Literal) and arg == "--new-dir":
-            index += 1
-            if index >= len(args) or new_dir is not None:
-                raise PortalError("invalid_usage", _USE_USAGE)
-            new_dir = args[index]
+            new_dir, index = _take_option_value(args, index, new_dir, _USE_USAGE)
         elif not isinstance(arg, _Literal) and arg == "--title":
-            index += 1
-            if index >= len(args) or title is not None:
-                raise PortalError("invalid_usage", _USE_USAGE)
-            title = args[index]
+            title, index = _take_option_value(args, index, title, _USE_USAGE)
         elif not isinstance(arg, _Literal) and arg == "--retry":
             if retry:
                 raise PortalError("invalid_usage", _USE_USAGE)
@@ -3589,10 +3599,9 @@ def _parse_answer_args(args):
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--session":
-            index += 1
-            if index >= len(args) or session_id is not None:
-                raise PortalError("invalid_usage", _ANSWER_USAGE)
-            session_id = args[index]
+            session_id, index = _take_option_value(
+                args, index, session_id, _ANSWER_USAGE
+            )
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif form_id is None:
@@ -3627,20 +3636,13 @@ def _parse_permit_args(args):
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--decision":
-            index += 1
-            if index >= len(args) or decision is not None:
-                raise PortalError("invalid_usage", _PERMIT_USAGE)
-            decision = args[index]
+            decision, index = _take_option_value(args, index, decision, _PERMIT_USAGE)
         elif not isinstance(arg, _Literal) and arg == "--message":
-            index += 1
-            if index >= len(args) or message is not None:
-                raise PortalError("invalid_usage", _PERMIT_USAGE)
-            message = args[index]
+            message, index = _take_option_value(args, index, message, _PERMIT_USAGE)
         elif not isinstance(arg, _Literal) and arg == "--session":
-            index += 1
-            if index >= len(args) or session_id is not None:
-                raise PortalError("invalid_usage", _PERMIT_USAGE)
-            session_id = args[index]
+            session_id, index = _take_option_value(
+                args, index, session_id, _PERMIT_USAGE
+            )
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif request_id is None:
@@ -3674,10 +3676,7 @@ def _parse_doctor_args(args):
     while index < len(args):
         arg = args[index]
         if not isinstance(arg, _Literal) and arg == "--dir":
-            index += 1
-            if index >= len(args) or directory is not None:
-                raise PortalError("invalid_usage", _DOCTOR_USAGE)
-            directory = args[index]
+            directory, index = _take_option_value(args, index, directory, _DOCTOR_USAGE)
         elif _is_flag(arg):
             raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
         elif alias is None:
@@ -3729,6 +3728,23 @@ def _is_flag(arg):
     return not isinstance(arg, _Literal) and arg.startswith("-")
 
 
+_COMMANDS = {
+    "list": _cmd_list,
+    "pair": _cmd_pair,
+    "sessions": _cmd_sessions,
+    "projects": _cmd_projects,
+    "browse": _cmd_browse,
+    "use": _cmd_use,
+    "status": _cmd_status,
+    "off": _cmd_off,
+    "send": _cmd_send,
+    "command": _cmd_command,
+    "answer": _cmd_answer,
+    "permit": _cmd_permit,
+    "doctor": _cmd_doctor,
+}
+
+
 def main(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     raw, literal = _split_literal_args(raw)
@@ -3749,41 +3765,22 @@ def main(argv=None):
         else:
             print(USAGE)
         return 0
-    if args == ["--version"] and not literal:
-        print(f"oc-portal {VERSION}")
-        return 0
     if not args:
         print(USAGE, file=sys.stderr)
         return 2
-    command, rest = args[0], args[1:]
     try:
-        if command == "list":
-            return _cmd_list(rest, json_mode)
-        if command == "pair":
-            return _cmd_pair(rest, json_mode)
-        if command == "sessions":
-            return _cmd_sessions(rest, json_mode)
-        if command == "projects":
-            return _cmd_projects(rest, json_mode)
-        if command == "browse":
-            return _cmd_browse(rest, json_mode)
-        if command == "use":
-            return _cmd_use(rest, json_mode)
-        if command == "status":
-            return _cmd_status(rest, json_mode)
-        if command == "off":
-            return _cmd_off(rest, json_mode)
-        if command == "send":
-            return _cmd_send(rest, json_mode)
-        if command == "command":
-            return _cmd_command(rest, json_mode)
-        if command == "answer":
-            return _cmd_answer(rest, json_mode)
-        if command == "permit":
-            return _cmd_permit(rest, json_mode)
-        if command == "doctor":
-            return _cmd_doctor(rest, json_mode)
-        raise PortalError("invalid_usage", f"subcomando desconhecido: `{command}`.")
+        _preflight()
+        if args == ["--version"] and not literal:
+            if json_mode:
+                print(json.dumps({"ok": True, "version": VERSION}, ensure_ascii=False))
+            else:
+                print(f"oc-portal {VERSION}")
+            return 0
+        command, rest = args[0], args[1:]
+        handler = _COMMANDS.get(command)
+        if handler is None:
+            raise PortalError("invalid_usage", f"subcomando desconhecido: `{command}`.")
+        return handler(rest, json_mode)
     except PortalError as error:
         return _report_error(error, json_mode)
     except OSError:

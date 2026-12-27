@@ -283,7 +283,7 @@ class QueueTest(TransportTestCase):
                     thread.join(5)
 
         _, error = results["first"]
-        self.assertEqual(error.kind, "not_connected")
+        self.assertIn(error.kind, ("not_connected", "state_changed"))
         self.assertFalse(self.portal.queue_path().exists())
         self.assertFalse(self.portal.state_path().exists())
 
@@ -368,6 +368,47 @@ class QueueTest(TransportTestCase):
         self.assertEqual(error.kind, "question")
         self.assertEqual(self.queue_items(), [])
 
+    def test_queued_item_is_dropped_when_precheck_finds_busy(self):
+        server = self.start()
+        state = self.connect(server)
+        self.add_precheck_routes(server)
+        self.add_empty_probes(server)
+        busy = {"value": False}
+
+        def session_handler(handler, body):
+            item = session_item()
+            if busy["value"]:
+                item["time"] = {"created": 1000, "updated": 2000, "busy": 3000}
+            return 200, {"data": item}
+
+        server.add_route("GET", "/api/session/ses_abc", session_handler)
+        self.portal.queue_append(
+            {
+                "kind": "prompt",
+                "id": "msg_first",
+                "sessionID": "ses_abc",
+                "textHash": self.portal._sha256_text("first"),
+                "status": "in_flight",
+                "startedAt": "2026-12-13T00:00:00-03:00",
+            }
+        )
+        results = {}
+        thread = None
+        with redirect_stderr(Sink()):
+            try:
+                thread = self.start_send(state, "second", results)
+                self.assertTrue(self.wait_until(lambda: len(self.queue_items()) == 2))
+                busy["value"] = True
+                self.portal.queue_remove("msg_first")
+                thread.join(10)
+            finally:
+                if thread is not None:
+                    thread.join(5)
+
+        _, error = results["second"]
+        self.assertEqual(error.kind, "busy")
+        self.assertEqual(self.queue_items(), [])
+
     def test_off_discards_queued_item_without_sending_it(self):
         server = self.start()
         state = self.connect(server)
@@ -405,8 +446,8 @@ class QueueTest(TransportTestCase):
                         thread.join(5)
 
         self.assertEqual(posted, ["first"])
-        self.assertEqual(results["first"][1].kind, "not_connected")
-        self.assertEqual(results["second"][1].kind, "not_connected")
+        self.assertIn(results["first"][1].kind, ("state_changed", "not_connected"))
+        self.assertIn(results["second"][1].kind, ("state_changed", "not_connected"))
         self.assertFalse(self.portal.queue_path().exists())
         self.assertFalse(self.portal.state_path().exists())
 

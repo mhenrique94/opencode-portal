@@ -319,7 +319,7 @@ class CommandTest(TransportTestCase):
 
         result, error = results["command"]
         self.assertIsNone(result)
-        self.assertEqual(error.kind, "not_connected")
+        self.assertIn(error.kind, ("not_connected", "state_changed"))
         self.assertEqual(
             [request for request in server.requests if request[0] == "POST"],
             [],

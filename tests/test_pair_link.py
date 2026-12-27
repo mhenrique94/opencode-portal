@@ -1,6 +1,8 @@
+import io
 import json
 import stat
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from cli_base import PortalCliTestCase, closed_base, server_base
@@ -112,6 +114,34 @@ class PairLinkTest(PortalCliTestCase):
         self.assertEqual(code, 2)
         payload = json.loads(out)
         self.assertEqual(payload["error"]["kind"], "invalid_usage")
+        self.assertFalse((self.data_dir / "instances.json").exists())
+
+    def test_binary_png_stdin_is_invalid_usage(self):
+        raw = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin", stdin), redirect_stdout(stdout), redirect_stderr(stderr):
+            code = self.portal.main(["pair", "desktop", "--json"])
+
+        self.assertEqual(code, 2)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["error"]["kind"], "invalid_usage")
+        self.assertIn("PNG", payload["error"]["message"])
+        self.assertFalse((self.data_dir / "instances.json").exists())
+
+    def test_binary_png_stdin_with_surrogateescape_is_invalid_usage(self):
+        raw = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        stdin = io.TextIOWrapper(
+            io.BytesIO(raw), encoding="utf-8", errors="surrogateescape"
+        )
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin", stdin), redirect_stdout(stdout), redirect_stderr(stderr):
+            code = self.portal.main(["pair", "desktop", "--json"])
+
+        self.assertEqual(code, 2)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["error"]["kind"], "invalid_usage")
+        self.assertIn("PNG", payload["error"]["message"])
         self.assertFalse((self.data_dir / "instances.json").exists())
 
     def test_deep_link_is_invalid_usage(self):
