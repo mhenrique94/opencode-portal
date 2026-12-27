@@ -228,7 +228,7 @@ With the `portal` skill installed, the chat flow is:
    --json`) and the host's root sessions (`sessions`), and you choose where to work.
 2. For a new session, the agent shows up to 5 recent projects (`projects`) and the “other
    folder” option; navigation uses `browse` (directories only, with `..` and the current
-   path) or a typed absolute path. `use <alias> --new-dir <caminho-absoluto-do-host>`
+   path) or a typed absolute path. `use <alias> --new-dir <path>`
    validates the folder via `fs/list` and creates the session. Use absolute host paths:
    `~` is not expanded, and folders with spaces, another drive, and Windows UNC paths are
    accepted.

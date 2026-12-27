@@ -539,9 +539,11 @@ revisão e merge. Antes de abrir o PR, rode `python3 -m compileall bin/oc-portal
 - Nunca commite tokens, links de pareamento reais, `.env` ou logs com `Authorization`;
   use valores dummy em exemplos e testes.
 - A documentação canônica é em inglês, com espelho em pt-BR (`README.md` /
-  `README.pt-BR.md`); issues, pull requests e mensagens de commit podem ser em inglês ou
-  pt-BR. Mudanças de comportamento atualizam `README.md` e `README.pt-BR.md` e, quando
-  aplicável, `skills/portal/SKILL.md` e `commands/portal.md`.
+  `README.pt-BR.md`, `CONTRIBUTING.md` / `CONTRIBUTING.pt-BR.md`,
+  `SECURITY.md` / `SECURITY.pt-BR.md`); issues, pull requests e mensagens de commit podem
+  ser em inglês ou pt-BR. Mudanças de comportamento atualizam `README.md` e
+  `README.pt-BR.md` e, quando aplicável, `skills/portal/SKILL.md` e
+  `commands/portal.md`.
 
 ## Smoke
 

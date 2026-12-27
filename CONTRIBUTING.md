@@ -6,7 +6,11 @@ Thank you for your interest in contributing! Issues and pull requests are welcom
 
 ## Scope
 
-- **Bugs and suggestions:** open an issue using the templates in `.github/ISSUE_TEMPLATE/`.
+- **Bugs and suggestions:** open an issue using the templates in `.github/ISSUE_TEMPLATE/`
+  — English ([`bug_report.md`](.github/ISSUE_TEMPLATE/bug_report.md),
+  [`feature_request.md`](.github/ISSUE_TEMPLATE/feature_request.md)) or pt-BR
+  ([`bug_report.pt-BR.md`](.github/ISSUE_TEMPLATE/bug_report.pt-BR.md),
+  [`feature_request.pt-BR.md`](.github/ISSUE_TEMPLATE/feature_request.pt-BR.md)).
 - **Large changes** (new commands, host contract changes, broad refactors): open an issue
   first to align on the design and avoid rework.
 - **Small fixes and documentation:** feel free to go straight to the pull request.
@@ -71,7 +75,10 @@ suite on Ubuntu with Python 3.10 on `push` to `main` and on `pull_request`.
 
 ## Pull request
 
-Open the PR against `main` following the template in `.github/PULL_REQUEST_TEMPLATE.md`.
+Open the PR against `main` following the template in
+[`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) (pt-BR:
+[`.github/PULL_REQUEST_TEMPLATE/pull_request_template.pt-BR.md`](.github/PULL_REQUEST_TEMPLATE/pull_request_template.pt-BR.md),
+selected with `?template=pull_request_template.pt-BR.md`).
 Include:
 
 - a summary of what changed and the motivation (related issue, if any);

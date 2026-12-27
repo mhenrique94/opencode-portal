@@ -6,7 +6,12 @@ Obrigado pelo interesse em contribuir! Issues e pull requests são bem-vindos.
 
 ## Escopo
 
-- **Bugs e sugestões:** abra uma issue usando os templates em `.github/ISSUE_TEMPLATE/`.
+- **Bugs e sugestões:** abra uma issue usando os templates em
+  `.github/ISSUE_TEMPLATE/` — pt-BR
+  ([`bug_report.pt-BR.md`](.github/ISSUE_TEMPLATE/bug_report.pt-BR.md),
+  [`feature_request.pt-BR.md`](.github/ISSUE_TEMPLATE/feature_request.pt-BR.md)) ou inglês
+  ([`bug_report.md`](.github/ISSUE_TEMPLATE/bug_report.md),
+  [`feature_request.md`](.github/ISSUE_TEMPLATE/feature_request.md)).
 - **Mudanças grandes** (novos comandos, mudanças de contrato com o host, refatorações
   amplas): abra uma issue antes para alinhar o desenho e evitar retrabalho.
 - **Correções pequenas e documentação:** pode ir direto para o pull request.
@@ -73,7 +78,10 @@ suíte completa no Ubuntu com Python 3.10 em `push` para `main` e em `pull_reque
 
 ## Pull request
 
-Abra o PR contra a `main` seguindo o template em `.github/PULL_REQUEST_TEMPLATE.md`.
+Abra o PR contra a `main` seguindo o template em
+[`.github/PULL_REQUEST_TEMPLATE/pull_request_template.pt-BR.md`](.github/PULL_REQUEST_TEMPLATE/pull_request_template.pt-BR.md)
+(selecione com `?template=pull_request_template.pt-BR.md`); o template em inglês fica em
+[`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md).
 Inclua:
 
 - resumo do que mudou e motivação (issue relacionada, se houver);
