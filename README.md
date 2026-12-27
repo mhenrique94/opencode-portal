@@ -101,15 +101,16 @@ Fluxo:
 - **Rede:** acesso HTTPS ao host. Em loopback ou rede privada/LAN, `http://` também é
   aceito, com aviso.
 - **Autenticação:** Basic auth com usuário `opencode` e o token do pareamento como senha.
-- **Instalação:** o clone do repositório precisa ficar em `~/Github/opencode-portal`; a
-  configuração global usa symlinks, nunca cópias.
+- **Instalação:** o clone pode ficar em qualquer diretório; a configuração global usa
+  symlinks, nunca cópias.
 
 ## Instalação
 
-O repositório é a fonte de verdade. Clone-o no caminho esperado:
+O repositório é a fonte de verdade. Clone-o em qualquer diretório — os exemplos usam
+`~/opencode-portal`; use o diretório que preferir:
 
 ```bash
-git clone https://github.com/mhenrique94/opencode-portal ~/Github/opencode-portal
+git clone https://github.com/mhenrique94/opencode-portal ~/opencode-portal
 ```
 
 Se já existir uma cópia antiga nos destinos abaixo, remova-a antes de criar os links.
@@ -117,9 +118,9 @@ Depois, crie os três symlinks:
 
 ```bash
 mkdir -p ~/.local/bin ~/.config/opencode/skills ~/.config/opencode/commands
-ln -s ~/Github/opencode-portal/skills/portal ~/.config/opencode/skills/portal
-ln -s ~/Github/opencode-portal/commands/portal.md ~/.config/opencode/commands/portal.md
-ln -s ~/Github/opencode-portal/bin/oc-portal ~/.local/bin/oc-portal
+ln -s ~/opencode-portal/skills/portal ~/.config/opencode/skills/portal
+ln -s ~/opencode-portal/commands/portal.md ~/.config/opencode/commands/portal.md
+ln -s ~/opencode-portal/bin/oc-portal ~/.local/bin/oc-portal
 ```
 
 Confirme que os links apontam para o repositório, que `~/.local/bin` está no `PATH` e que
@@ -131,6 +132,26 @@ readlink -f ~/.config/opencode/commands/portal.md
 readlink -f ~/.local/bin/oc-portal
 oc-portal --version
 ```
+
+### Preparar o host
+
+O host é a instância do OpenCode que executa o trabalho (LLM, ferramentas e arquivos).
+Ele precisa de:
+
+- **OpenCode 2.5.x** em Linux ou Windows, com o servidor HTTP ativo — o mesmo servidor
+  da Web UI e da API HTTP. Veja a documentação de Web/servidor do OpenCode em
+  <https://opencode.ai/docs/cli/web/>.
+- **Acesso a partir do cliente:** rede privada/LAN/VPN (por exemplo, Tailscale) ou um
+  túnel público via [OpenTunnel](https://github.com/anomalyco/opentunnel). O túnel é
+  público: proteja o host com o password e rotacione o token quando necessário; desligue
+  o túnel quando não estiver em uso.
+
+O host **não precisa** de `oc-portal`, desta skill nem deste comando: a paridade de
+comandos e skills é manual e diagnosticada por `doctor` (veja [Doctor](#doctor)).
+
+Gere o link de pareamento no host com `opencode pair` (acesso local) ou
+`opencode pair --remote` (acesso remoto via OpenTunnel). O link é uma credencial de uso
+único; passe-o em texto pelo `stdin` — imagens de QR code não são decodificadas.
 
 ### Bloco global do AGENTS.md
 
