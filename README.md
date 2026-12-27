@@ -496,6 +496,49 @@ paridade é manual (instale os arquivos de destino no host). Verifique também o
 locais com `readlink -f ~/.config/opencode/skills/portal` e
 `readlink -f ~/.config/opencode/commands/portal.md`.
 
+## Desenvolvimento
+
+Requisitos: Python 3.10+ e somente biblioteca padrão — sem dependências externas.
+Cliente Linux; host Linux ou Windows.
+
+```bash
+# compila o script e os testes
+python3 -m compileall bin/oc-portal tests
+
+# suíte completa (390 testes; ~2,5 min)
+python3 -m unittest discover -s tests
+
+# um arquivo de teste isolado
+python3 -m unittest discover -s tests -p 'test_queue.py' -v
+```
+
+Não é necessário instalar os symlinks para rodar os testes.
+
+| Caminho | Conteúdo |
+|---------|----------|
+| `bin/oc-portal` | CLI e implementação (script Python único, biblioteca padrão) |
+| `skills/portal/SKILL.md` | Skill `portal` usada pelo agente no chat |
+| `commands/portal.md` | Comando `/portal` |
+| `tests/` | Suíte `unittest`, servidor HTTP mock e fixtures de caminhos do Windows |
+| `.github/workflows/tests.yml` | CI: `compileall` + `unittest` no Ubuntu com Python 3.10 |
+| `README.md` / `LICENSE` | Documentação e licença MIT |
+
+O CI roda em `push` para `main` e em `pull_request` para qualquer PR.
+
+## Como contribuir
+
+O guia completo está em [CONTRIBUTING.md](CONTRIBUTING.md); relatos privados de
+vulnerabilidade seguem o [SECURITY.md](SECURITY.md).
+
+O fluxo é: issue (com os templates) → branch a partir da `main` → PR focado → CI verde →
+revisão e merge. Antes de abrir o PR, rode `python3 -m compileall bin/oc-portal tests` e
+`python3 -m unittest discover -s tests`.
+
+- Nunca commite tokens, links de pareamento reais, `.env` ou logs com `Authorization`;
+  use valores dummy em exemplos e testes.
+- A documentação é em pt-BR; mudanças de comportamento atualizam o `README.md` e, quando
+  aplicável, `skills/portal/SKILL.md` e `commands/portal.md`.
+
 ## Smoke
 
 Checklist manual no host real (não roda no CI; use uma pasta temporária e uma sessão
