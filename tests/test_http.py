@@ -190,6 +190,26 @@ class HttpClientTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 200)
         self.assertIn("não-JSON", ctx.exception.message)
 
+    def test_redirect_does_not_forward_authorization(self):
+        server = self.start()
+        self.token()
+        with start_server() as target:
+            target_base = f"http://127.0.0.1:{target.server_address[1]}"
+            server.add_raw_route(
+                "GET",
+                "/api/info",
+                302,
+                b"",
+                headers={"Location": target_base + "/api/info"},
+            )
+            status, body = self.portal.http_get(
+                "/api/info", **self.request_kwargs()
+            )
+
+        self.assertEqual(status, 302)
+        self.assertEqual(body, b"")
+        self.assertEqual(target.requests, [])
+
     def test_timeout_is_propagated(self):
         server = self.start()
         self.token()
