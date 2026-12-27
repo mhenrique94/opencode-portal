@@ -194,7 +194,7 @@ class FormsTest(TransportTestCase):
         self.assertEqual(error.details["source"], "turn")
         items = self.portal.queue_load()
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["status"], "in_flight")
+        self.assertEqual(items[0]["status"], "failed")
 
 
 if __name__ == "__main__":

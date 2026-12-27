@@ -279,6 +279,36 @@ class StorageTest(unittest.TestCase):
             self.portal.queue_load()
         self.assertEqual(ctx.exception.kind, "invalid_state")
 
+    def test_lock_files_insecure_mode_are_corrected(self):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        cases = (
+            (".state-chat-1.lock", self.portal._chat_lock),
+            (".registry.lock", self.portal._registry_lock),
+        )
+        for name, lock in cases:
+            with self.subTest(lock=name):
+                path = self.data_dir / name
+                path.write_text("")
+                path.chmod(0o644)
+                with lock():
+                    pass
+                self.assertEqual(self.mode(path), 0o600)
+
+    def test_lock_file_refuses_when_chmod_fails(self):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        path = self.data_dir / ".registry.lock"
+        path.write_text("")
+        path.chmod(0o644)
+
+        with mock.patch.object(os, "fchmod", side_effect=OSError("sem permissao")):
+            with self.assertRaises(self.portal.PortalError) as ctx:
+                with self.portal._registry_lock():
+                    pass
+
+        self.assertEqual(ctx.exception.kind, "invalid_state")
+        self.assertIn("0600", ctx.exception.message)
+        self.assertEqual(self.mode(path), 0o644)
+
     def test_generated_ids_have_expected_format(self):
         session_id = self.portal.gen_session_id()
         message_id = self.portal.gen_message_id()

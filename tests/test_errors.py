@@ -100,6 +100,13 @@ class ErrorEnvelopeTest(PortalCliTestCase):
         self.assertTrue(err.startswith("erro: "))
         self.assertIn("nao-existe", err)
 
+    def test_empty_stdin_without_connection_is_invalid_usage(self):
+        code, out, err = self.run_cli(["send", "--json"], stdin_text="  \n\t")
+
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["kind"], "invalid_usage")
+        self.assertEqual(err, "")
+
     def test_unexpected_failure_is_internal_error(self):
         with mock.patch.object(
             self.portal, "registry_get", side_effect=RuntimeError("boom")
