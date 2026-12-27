@@ -14,6 +14,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -25,6 +26,11 @@ VERSION = "0.1.0"
 
 LIST_CONNECT_TIMEOUT = 2
 LIST_TOTAL_TIMEOUT = 4
+_TRANSPORT_TIMEOUT = 30
+_TRANSPORT_FORMS_TIMEOUT = 60
+_SESSION_NOT_FOUND_MESSAGE = (
+    "a sessão ativa não existe mais no host; use `off` e selecione outra."
+)
 _PAIR_USAGE = "uso: oc-portal pair <alias> [--url <url>]"
 _LIST_USAGE = "uso: oc-portal list [--json]"
 _SESSIONS_USAGE = "uso: oc-portal sessions <alias> [--limit N] [--json]"
@@ -94,11 +100,12 @@ _HTTP_PRIVATE_NETWORKS = tuple(
 class PortalError(Exception):
     """Erro de uso/validação com o `kind` usado no envelope JSON."""
 
-    def __init__(self, kind, message, status=None):
+    def __init__(self, kind, message, status=None, details=None):
         super().__init__(message)
         self.kind = kind
         self.message = message
         self.status = status
+        self.details = details if isinstance(details, dict) else {}
 
 
 _EXIT_CODES = {
@@ -1235,6 +1242,654 @@ def _remote_post(alias, path, data):
     return _remote_call(alias, path, data)
 
 
+def _active_base_url(state):
+    alias = state.get("alias")
+    try:
+        entry = registry_get(alias)
+    except PortalError:
+        print(
+            f"aviso: alias `{alias}` não está mais no registro; usando a URL do estado.",
+            file=sys.stderr,
+        )
+        return state.get("url")
+    url = entry.get("url")
+    return url if isinstance(url, str) and url else state.get("url")
+
+
+def _transport_call(state, method, path, data=None, *, action, timeout):
+    alias = state.get("alias")
+    base_url = _active_base_url(state)
+    if not isinstance(base_url, str) or not base_url:
+        raise PortalError(
+            "invalid_state", "URL ausente no estado ativo; refaça o pareamento."
+        )
+    body = None
+    if data is not None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    try:
+        return http_request(
+            method,
+            path,
+            body,
+            base_url=base_url,
+            alias=alias,
+            timeout=timeout,
+        )
+    except TimeoutError:
+        raise PortalError("timeout", f"timeout ao {action}.") from None
+    except ValueError:
+        raise PortalError(
+            "invalid_state", "URL inválida no estado ativo; refaça o pareamento."
+        ) from None
+    except (urllib.error.URLError, http.client.HTTPException, OSError):
+        raise PortalError(
+            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
+        ) from None
+
+
+def _error_message(body):
+    if not body:
+        return None
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    for key in ("message", "_tag"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _require_active_state(state):
+    if not _is_valid_active_state(state):
+        raise PortalError(
+            "invalid_state", "estado ativo inválido; use `oc-portal off` para limpar."
+        )
+
+
+def _payload_list(payload, route):
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise PortalError("remote_error", f"resposta inválida de {route}.")
+    return data
+
+
+def _payload_dict(payload, route):
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        raise PortalError("remote_error", f"resposta inválida de {route}.")
+    return data
+
+
+def _message_is_new(item, baseline_id=None, prompt_created_at=None, before_ms=None):
+    if baseline_id is not None and item.get("id") == baseline_id:
+        return False
+    created = _nested_dict(item, "time").get("created")
+    if prompt_created_at is not None:
+        if isinstance(created, bool) or not isinstance(created, (int, float)):
+            return False
+        if created < prompt_created_at:
+            return False
+    if before_ms is not None:
+        if isinstance(created, bool) or not isinstance(created, (int, float)):
+            return False
+        if created > before_ms:
+            return False
+    return True
+
+
+def _raise_transport_error(status, body, path):
+    route = path.split("?", 1)[0]
+    detail = _error_message(body)
+    suffix = f" ({detail})" if detail else ""
+    if status in (401, 403):
+        raise PortalError(
+            "unauthorized",
+            f"token recusado pelo host (HTTP {status}); refaça o pareamento.",
+            status,
+        )
+    if status == 404:
+        raise PortalError(
+            "session_not_found",
+            f"{_SESSION_NOT_FOUND_MESSAGE}{suffix}",
+            status,
+        )
+    raise PortalError(
+        "remote_error",
+        f"host respondeu HTTP {status} em {route}{suffix}.",
+        status,
+    )
+
+
+def _transport_json(state, method, path, data=None, *, action, timeout=_TRANSPORT_TIMEOUT):
+    status, body = _transport_call(
+        state, method, path, data, action=action, timeout=timeout
+    )
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+    return decode_json_response(status, body)
+
+
+def is_busy(session):
+    times = _nested_dict(session, "time")
+    busy = times.get("busy")
+    if isinstance(busy, bool) or not isinstance(busy, (int, float)):
+        return False
+    idle = times.get("idle")
+    if isinstance(idle, bool) or not isinstance(idle, (int, float)):
+        return True
+    return busy > idle
+
+
+def _child_session_ids(state, session_id):
+    found = []
+    seen = {session_id}
+    pending = [session_id]
+    while pending and len(found) < _SESSIONS_MAX_LIMIT:
+        current = pending.pop(0)
+        path = "/api/session?" + urlencode(
+            {"parentID": current, "limit": _SESSIONS_MAX_LIMIT}
+        )
+        status, body = _transport_call(
+            state,
+            "GET",
+            path,
+            action="listar as sessões-filhas",
+            timeout=_TRANSPORT_TIMEOUT,
+        )
+        if status == 404:
+            print(
+                "aviso: endpoint de sessões-filhas indisponível; usando só a sessão ativa.",
+                file=sys.stderr,
+            )
+            break
+        if not 200 <= status < 300:
+            _raise_transport_error(status, body, path)
+        data = _payload_list(
+            decode_json_response(status, body), "/api/session (filhas)"
+        )
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            child_id = item.get("id")
+            if not isinstance(child_id, str) or not child_id or child_id in seen:
+                continue
+            if _nested_dict(item, "time").get("archived"):
+                continue
+            seen.add(child_id)
+            found.append(child_id)
+            pending.append(child_id)
+    return found
+
+
+def _session_list_field(state, session_id, field, *, target):
+    path = f"/api/session/{session_id}/{field}"
+    status, body = _transport_call(
+        state,
+        "GET",
+        path,
+        action="consultar formulários/permissões do host",
+        timeout=_TRANSPORT_FORMS_TIMEOUT,
+    )
+    if status == 404:
+        if target:
+            raise PortalError(
+                "session_not_found",
+                _SESSION_NOT_FOUND_MESSAGE,
+                404,
+            )
+        print(
+            f"aviso: {field} da sessão filha `{session_id}` indisponível; ignorando.",
+            file=sys.stderr,
+        )
+        return []
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+    data = _payload_list(
+        decode_json_response(status, body), f"/api/session/{{id}}/{field}"
+    )
+    return [item for item in data if isinstance(item, dict)]
+
+
+def _global_forms(state, directory):
+    path = "/api/form?" + urlencode({"location[directory]": directory})
+    status, body = _transport_call(
+        state,
+        "GET",
+        path,
+        action="consultar formulários globais do host",
+        timeout=_TRANSPORT_FORMS_TIMEOUT,
+    )
+    if status == 404:
+        print(
+            "aviso: endpoint de formulários globais indisponível; seguindo sem ele.",
+            file=sys.stderr,
+        )
+        return []
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+    data = _payload_list(decode_json_response(status, body), "/api/form")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def _auto_approve_permission(state, permission):
+    request_id = permission.get("id")
+    session_id = permission.get("sessionID")
+    if not isinstance(request_id, str) or not request_id:
+        raise PortalError("remote_error", "permissão sem id na resposta do host.")
+    if not isinstance(session_id, str) or not session_id:
+        session_id = state.get("sessionID")
+    path = f"/api/session/{session_id}/permission/{request_id}/reply"
+    status, body = _transport_call(
+        state,
+        "POST",
+        path,
+        {"decision": "once"},
+        action="responder a permissão no host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    if status in (404, 409):
+        return
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+
+
+def precheck_session(state, session_id=None, auto=None, check_busy=True):
+    _require_active_state(state)
+    target_id = session_id or state["sessionID"]
+    allow_auto = state["auto"] if auto is None else bool(auto)
+    session_ids = [target_id] + _child_session_ids(state, target_id)
+
+    required = []
+    for current in session_ids:
+        permissions = _session_list_field(
+            state, current, "permission", target=current == target_id
+        )
+        for permission in permissions:
+            if allow_auto and _nested_dict(permission, "metadata").get("required") is not True:
+                _auto_approve_permission(state, permission)
+            else:
+                required.append(permission)
+    if required:
+        raise PortalError(
+            "permission_required",
+            "O host aguarda uma decisão de permissão.",
+            details={"source": "precheck", "permission": required[0]},
+        )
+
+    forms = []
+    for current in session_ids:
+        forms.extend(
+            _session_list_field(state, current, "form", target=current == target_id)
+        )
+    directory = state.get("directory")
+    if isinstance(directory, str) and directory:
+        forms.extend(_global_forms(state, directory))
+    if forms:
+        raise PortalError(
+            "question",
+            "O host aguarda uma resposta no formulário.",
+            details={"source": "precheck", "form": forms[0]},
+        )
+
+    if not check_busy:
+        return None
+    session = _transport_json(
+        state,
+        "GET",
+        f"/api/session/{target_id}",
+        action="consultar a sessão no host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    data = _payload_dict(session, "/api/session")
+    if is_busy(data):
+        raise PortalError(
+            "busy", "A sessão está ocupada por outro cliente; aguarde ou use o host."
+        )
+    return None
+
+
+def _queue_update(item_id, **fields):
+    items = queue_load()
+    for item in items:
+        if item.get("id") == item_id:
+            item.update(fields)
+            queue_save(items)
+            return item
+    raise PortalError(
+        "invalid_state", "item da fila não encontrado; use `oc-portal off` para limpar."
+    )
+
+
+def _baseline_assistant_id(state, session_id, before_ms=None):
+    limit = 20 if before_ms is not None else 1
+    path = (
+        f"/api/session/{session_id}/message?"
+        + urlencode({"type": "assistant", "order": "desc", "limit": limit})
+    )
+    payload = _transport_json(
+        state,
+        "GET",
+        path,
+        action="consultar o baseline no host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    data = _payload_list(payload, "/api/session/{id}/message")
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        if before_ms is not None:
+            created = _nested_dict(item, "time").get("created")
+            if isinstance(created, bool) or not isinstance(created, (int, float)):
+                continue
+            if created >= before_ms:
+                continue
+        message_id = item.get("id")
+        return message_id if isinstance(message_id, str) and message_id else None
+    return None
+
+
+def transport_prompt(state, session_id, text, message_id):
+    path = f"/api/session/{session_id}/prompt"
+    status, body = _transport_call(
+        state,
+        "POST",
+        path,
+        {"id": message_id, "text": text, "delivery": "steer"},
+        action="enviar o prompt ao host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    if status == 409:
+        detail = _error_message(body)
+        suffix = f" ({detail})" if detail else ""
+        raise PortalError(
+            "prompt_conflict",
+            f"o host recusou o prompt por conflito{suffix}; envie novamente.",
+            409,
+        )
+    if not 200 <= status < 300:
+        _raise_transport_error(status, body, path)
+    payload = decode_json_response(status, body)
+    data = _payload_dict(payload, "/api/session/{id}/prompt")
+    created = _nested_dict(data, "time").get("created")
+    if isinstance(created, bool) or not isinstance(created, (int, float)):
+        raise PortalError("remote_error", "resposta inválida de /api/session/{id}/prompt.")
+    return {
+        "id": data.get("id"),
+        "created_at": int(created),
+        "data": data,
+    }
+
+
+def _prompt_retry_item(text_hash, session_id):
+    for item in queue_load():
+        if item.get("kind") != "prompt":
+            continue
+        if item.get("status") not in ("in_flight", "failed"):
+            continue
+        if item.get("sessionID") != session_id:
+            continue
+        if item.get("textHash") != text_hash:
+            continue
+        if not isinstance(item.get("id"), str) or not item["id"]:
+            continue
+        return item
+    return None
+
+
+def admit_prompt(state, text, retry=False):
+    if not isinstance(text, str) or not text.strip():
+        raise PortalError(
+            "invalid_usage", "mensagem vazia; envie algo para o host."
+        )
+    _require_active_state(state)
+    text_hash = _sha256_text(text)
+    retry_item = (
+        _prompt_retry_item(text_hash, state["sessionID"]) if retry else None
+    )
+    if retry and retry_item is None:
+        raise PortalError(
+            "invalid_usage",
+            "--retry sem item de prompt correspondente; envie sem --retry.",
+        )
+
+    existing = queue_load()
+    if retry_item is None and existing:
+        precheck_session(state, check_busy=False)
+        message_id = gen_message_id()
+        queue_append(
+            {
+                "kind": "prompt",
+                "id": message_id,
+                "sessionID": state["sessionID"],
+                "textHash": text_hash,
+                "status": "queued",
+                "startedAt": _now_iso(),
+                "localStartedAtMs": int(time.time() * 1000),
+            }
+        )
+        print("na fila…", file=sys.stderr)
+        return {"id": message_id, "sessionID": state["sessionID"], "queued": True}
+
+    precheck_session(state)
+    session_id = state["sessionID"]
+    retry_baseline = retry_item.get("baselineID") if retry_item else None
+    if isinstance(retry_baseline, str) and retry_baseline:
+        baseline_id = retry_baseline
+    elif retry_item is not None:
+        before = retry_item.get("promptCreatedAt")
+        before_ms = (
+            before
+            if isinstance(before, (int, float)) and not isinstance(before, bool)
+            else None
+        )
+        baseline_id = _baseline_assistant_id(state, session_id, before_ms=before_ms)
+    else:
+        baseline_id = _baseline_assistant_id(state, session_id)
+    if retry_item is None:
+        message_id = gen_message_id()
+        item = {
+            "kind": "prompt",
+            "id": message_id,
+            "sessionID": session_id,
+            "textHash": text_hash,
+            "status": "in_flight",
+            "baselineID": baseline_id,
+            "startedAt": _now_iso(),
+            "localStartedAtMs": int(time.time() * 1000),
+        }
+        queue_append(item)
+    else:
+        message_id = retry_item["id"]
+        item = retry_item
+
+    title = state.get("title") or "(sem título)"
+    print(f"processando… ({state['alias']} / {title})", file=sys.stderr)
+    try:
+        admitted = transport_prompt(state, session_id, text, message_id)
+    except PortalError as error:
+        if error.kind == "prompt_conflict":
+            queue_remove(message_id)
+        raise
+
+    prompt_created = item.get("promptCreatedAt") or admitted["created_at"]
+    baseline = item.get("baselineID")
+    if not isinstance(baseline, str) or not baseline:
+        baseline = baseline_id
+    updated = _queue_update(
+        message_id,
+        status="in_flight",
+        baselineID=baseline,
+        promptCreatedAt=prompt_created,
+        startedAtMs=prompt_created,
+    )
+    return {
+        "id": message_id,
+        "sessionID": session_id,
+        "baselineID": updated.get("baselineID"),
+        "promptCreatedAt": updated.get("promptCreatedAt"),
+        "admitted": admitted,
+    }
+
+
+def send_prompt(state, text, retry=False):
+    admission = admit_prompt(state, text, retry=retry)
+    if admission.get("queued"):
+        return {"queued": True, "id": admission["id"]}
+    session_id = admission["sessionID"]
+    prompt_created = admission["promptCreatedAt"]
+    baseline = admission["baselineID"]
+    while True:
+        idle = idle_message(session_id, prompt_created, state=state)
+        if idle is not None:
+            break
+        time.sleep(1)
+    idle_created = _nested_dict(idle, "time").get("created")
+    idle_created_at = (
+        idle_created
+        if isinstance(idle_created, (int, float)) and not isinstance(idle_created, bool)
+        else None
+    )
+    text_out, _ = last_assistant_text(
+        session_id,
+        baseline,
+        prompt_created,
+        idle_created_at=idle_created_at,
+        state=state,
+    )
+    queue_remove(admission["id"])
+    return {"text": text_out, "background": []}
+
+
+def _structured_error_message(value):
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, dict):
+        for key in ("message", "type"):
+            text = value.get(key)
+            if isinstance(text, str) and text.strip():
+                return text.strip()
+    return None
+
+
+def idle_message(session_id, prompt_created_at=None, baseline_idle_id=None, *, state=None):
+    if state is None:
+        state = state_load()
+    _require_active_state(state)
+    path = (
+        f"/api/session/{session_id}/message?"
+        + urlencode({"type": "idle", "order": "desc", "limit": 5})
+    )
+    payload = _transport_json(
+        state,
+        "GET",
+        path,
+        action="consultar o término do turno no host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    data = _payload_list(payload, "/api/session/{id}/message (idle)")
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        if not _message_is_new(item, baseline_idle_id, prompt_created_at):
+            continue
+        outcome = item.get("outcome")
+        if outcome == "succeeded":
+            return item
+        if outcome in ("failed", "interrupted"):
+            detail = _structured_error_message(item.get("error"))
+            if detail:
+                raise PortalError(
+                    "remote_error", f"o host terminou o turno com erro: {detail}."
+                )
+            raise PortalError("no_response", "o host terminou o turno sem resposta.")
+        raise PortalError("remote_error", "mensagem idle sem outcome válido.")
+    return None
+
+
+def last_assistant_text(
+    session_id, baseline_id, prompt_created_at, *, idle_created_at=None, state=None
+):
+    if state is None:
+        state = state_load()
+    _require_active_state(state)
+    path = (
+        f"/api/session/{session_id}/message?"
+        + urlencode({"type": "assistant", "order": "desc", "limit": 20})
+    )
+    payload = _transport_json(
+        state,
+        "GET",
+        path,
+        action="extrair o texto final do host",
+        timeout=_TRANSPORT_TIMEOUT,
+    )
+    data = _payload_list(payload, "/api/session/{id}/message")
+    new_messages = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        if _message_is_new(item, baseline_id, prompt_created_at, idle_created_at):
+            new_messages.append(item)
+
+    for item in new_messages:
+        if item.get("error"):
+            detail = _structured_error_message(item.get("error")) or "erro no host"
+            raise PortalError(
+                "remote_error", f"o host reportou um erro no turno: {detail}."
+            )
+
+    for item in new_messages:
+        finish = item.get("finish")
+        if finish == "error":
+            detail = (
+                _structured_error_message(item.get("error"))
+                or "o host terminou o turno com erro"
+            )
+            raise PortalError(
+                "remote_error", f"o host terminou o turno com erro: {detail}."
+            )
+        if finish in ("tool-calls", "unknown"):
+            continue
+        if finish not in (None, "stop", "length", "content-filter"):
+            continue
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        texts = [
+            part.get("text")
+            for part in content
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+        ]
+        if not texts:
+            continue
+        joined = strip_ansi("\n\n".join(texts))
+        if not joined.strip():
+            continue
+        warning = None
+        if finish == "length":
+            warning = (
+                "a resposta do host foi truncada por limite de tokens (finish:length)."
+            )
+        elif finish == "content-filter":
+            warning = (
+                "a resposta do host passou pelo filtro de conteúdo "
+                "(finish:content-filter)."
+            )
+        elif finish is None:
+            warning = "mensagem do host sem finish; usando a resposta com texto."
+        if warning:
+            print(f"aviso: {warning}", file=sys.stderr)
+        return joined, warning
+
+    raise PortalError("no_response", "o host terminou sem texto de resposta.")
+
+
 def _format_millis(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return "-"
@@ -1868,6 +2523,9 @@ def _report_error(error, json_mode):
         }
         if error.status is not None:
             payload["error"]["status"] = error.status
+        for key, value in error.details.items():
+            if key not in ("kind", "message", "status"):
+                payload["error"][key] = value
         print(json.dumps(payload, ensure_ascii=False))
     else:
         print(f"erro: {error.message}", file=sys.stderr)

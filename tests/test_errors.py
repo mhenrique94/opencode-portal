@@ -2,6 +2,8 @@
 
 import json
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest import mock
 
 from cli_base import PortalCliTestCase, server_base
@@ -69,6 +71,26 @@ class ErrorEnvelopeTest(PortalCliTestCase):
         error = json.loads(out)["error"]
         self.assertEqual(error["kind"], "remote_error")
         self.assertEqual(error["status"], 500)
+
+    def test_json_error_merges_structured_details(self):
+        error = self.portal.PortalError(
+            "question",
+            "O host aguarda uma resposta no formulário.",
+            details={
+                "source": "precheck",
+                "form": {"id": "frm_1", "title": "Pergunta"},
+            },
+        )
+        stdout = StringIO()
+        with redirect_stdout(stdout):
+            code = self.portal._report_error(error, True)
+
+        self.assertEqual(code, 4)
+        payload = json.loads(stdout.getvalue())
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["kind"], "question")
+        self.assertEqual(payload["error"]["source"], "precheck")
+        self.assertEqual(payload["error"]["form"]["id"], "frm_1")
 
     def test_human_error_goes_to_stderr(self):
         code, out, err = self.run_cli(["use", "nao-existe", "ses_abc"])
