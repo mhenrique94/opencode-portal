@@ -129,6 +129,21 @@ class DispatchTest(PortalCliTestCase):
         self.assertIsNone(opts["new_dir"])
         self.assertEqual(opts["session_id"], "/srv")
 
+    def test_answer_literal_session_is_positional(self):
+        lit = self.portal._Literal
+        self.assertEqual(
+            self.portal._parse_answer_args([lit("--session")]),
+            ("--session", None),
+        )
+
+    def test_permit_literal_decision_is_not_option(self):
+        lit = self.portal._Literal
+        with self.assertRaises(self.portal.PortalError) as ctx:
+            self.portal._parse_permit_args(
+                [lit("--message"), "oi", "req-1", "--decision", "once"]
+            )
+        self.assertEqual(ctx.exception.kind, "invalid_usage")
+
     def test_stdin_is_read_by_the_command(self):
         server = self.start()
 

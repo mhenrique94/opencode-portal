@@ -22,6 +22,7 @@ class WaitTest(TransportTestCase):
     def test_wait_204_with_new_idle_returns_it(self):
         server = self.start()
         state = self.connect(server)
+        self.add_empty_probes(server)
         self.add_messages(server, idle=idle_item("msg_idle", HOST_CLOCK + 10))
         calls = []
 
@@ -44,6 +45,7 @@ class WaitTest(TransportTestCase):
     def test_wait_socket_timeout_continues_the_loop(self):
         server = self.start()
         state = self.connect(server)
+        self.add_empty_probes(server)
         self.add_messages(server, idle=idle_item("msg_idle", HOST_CLOCK + 10))
         calls = {"count": 0}
 
