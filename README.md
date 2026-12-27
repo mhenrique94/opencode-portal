@@ -505,7 +505,7 @@ Cliente Linux; host Linux ou Windows.
 # compila o script e os testes
 python3 -m compileall bin/oc-portal tests
 
-# suíte completa (409 testes; ~2,5 min)
+# suíte completa (410 testes; ~2,5 min)
 python3 -m unittest discover -s tests
 
 # um arquivo de teste isolado
