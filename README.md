@@ -59,7 +59,7 @@ sends the message and shows the result.
    oc-portal sessions <alias> --json
    oc-portal use <alias> <sessionID>
    # or create a session in a host folder:
-   oc-portal use <alias> --new-dir <caminho-absoluto-do-host>
+   oc-portal use <alias> --new-dir <path>
    ```
 5. In the chat, say “connect to `<alias>`”, send messages normally, or run
    `/portal <command> <args>`.
@@ -209,7 +209,7 @@ To **rotate the URL/token** or import an existing token, use `pair --url` and pa
 token over `stdin` (never in `--url`, an argument, or a visible shell variable):
 
 ```bash
-oc-portal pair desktop --url https://host.exemplo < token-antigo.token
+oc-portal pair desktop --url https://host.example < old-token.token
 ```
 
 The script validates `/api/info` **before** overwriting. If the alias already exists and
@@ -279,7 +279,7 @@ auto-approved. The user decides in the chat via `permit` or on the host.
   way: title/description, options with labels, single or multiple selection, `required`,
   `options`/`custom`, `when`/`hidden`, and default. After an explicit decision, assemble
   `Form.Answer` and send the JSON over `stdin`:
-  `oc-portal answer <formID> --session <sessionID> < resposta.json`.
+  `oc-portal answer <formID> --session <sessionID> < response.json`.
 - `permission_required` returns `{permission, source}` with action and resources. After an
   explicit decision: `oc-portal permit <requestID> --decision once|always|reject [--message M]`.
 - `source` is `precheck` when the prompt has **not** been sent yet: answer and send
@@ -499,7 +499,7 @@ final text. On a `command` timeout, warn that it may have been executed and do n
 ### Parity and `doctor`
 
 If a local command or skill does not exist on the host, run `oc-portal doctor <alias>` (or
-with `--dir <caminho-absoluto-do-host>`). The comparison is by name, follows local symlinks,
+with `--dir <path>`). The comparison is by name, follows local symlinks,
 and excludes `portal`; the text reports the host version (`hostVersion`) and gaps in both
 directions. Scripts and dependencies are not checked. The exit code is 0 even with gaps;
 parity is manual (install the target files on the host). Also check the local symlinks with
@@ -560,13 +560,13 @@ throwaway session, and never print tokens):
       `online`.
 - [ ] `oc-portal sessions <alias> --json` lists the host's root sessions, most recent
       first.
-- [ ] `oc-portal browse <alias> <caminho-absoluto-do-host>` lists directories only,
+- [ ] `oc-portal browse <alias> <path>` lists directories only,
       including paths with spaces/another drive/UNC on Windows; `..` goes back to the
       parent.
 - [ ] Create a temporary folder on the host and run
-      `oc-portal use <alias> --new-dir <caminho-temporário>`; confirm with
+      `oc-portal use <alias> --new-dir <path>`; confirm with
       `oc-portal status --json` (exit 0 and active session).
-- [ ] `printf '%s' 'responda apenas: pong' | oc-portal send --json` returns `.text` equal
+- [ ] `printf '%s' 'reply only: pong' | oc-portal send --json` returns `.text` equal
       to `pong`, verbatim; no token appears on stdout/stderr.
 - [ ] Trigger a question/permission on the host: `send`/`command` returns `source` and the
       agent shows the details; answer in the chat with `answer`/`permit` (or on the host);

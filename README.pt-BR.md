@@ -58,7 +58,7 @@ O cliente local só envia a mensagem e mostra o resultado.
    oc-portal sessions <alias> --json
    oc-portal use <alias> <sessionID>
    # ou crie uma sessão em uma pasta do host:
-   oc-portal use <alias> --new-dir <caminho-absoluto-do-host>
+   oc-portal use <alias> --new-dir <path>
    ```
 5. No chat, use “conecte ao `<alias>`”, envie mensagens normalmente ou rode
    `/portal <comando> <args>`.
@@ -207,7 +207,7 @@ Para **rotacionar a URL/token** ou importar um token existente, use `pair --url`
 token pelo `stdin` (nunca em `--url`, argumento ou variável de shell visível):
 
 ```bash
-oc-portal pair desktop --url https://host.exemplo < token-antigo.token
+oc-portal pair desktop --url https://host.example < old-token.token
 ```
 
 O script valida `/api/info` **antes** de sobrescrever. Se o alias já existir e a validação
@@ -274,7 +274,7 @@ auto-aprovado. O usuário decide no chat via `permit` ou no host.
   forma guiada: título/descrição, opções com labels, seleção única ou múltipla,
   `required`, `options`/`custom`, `when`/`hidden` e default. Após decisão explícita, monte
   o `Form.Answer` e envie o JSON pelo `stdin`:
-  `oc-portal answer <formID> --session <sessionID> < resposta.json`.
+  `oc-portal answer <formID> --session <sessionID> < response.json`.
 - `permission_required` retorna `{permission, source}` com ação e recursos. Após decisão
   explícita: `oc-portal permit <requestID> --decision once|always|reject [--message M]`.
 - `source` é `precheck` quando o prompt ainda **não** foi enviado: responda e envie
@@ -491,7 +491,7 @@ timeout de `command`, avise que ele pode ter sido executado e não repita.
 ### Paridade e `doctor`
 
 Se um comando ou skill local não existir no host, rode `oc-portal doctor <alias>` (ou com
-`--dir <caminho-absoluto-do-host>`). A comparação é por nome, segue symlinks locais e
+`--dir <path>`). A comparação é por nome, segue symlinks locais e
 exclui `portal`; o texto informa a versão do host (`hostVersion`) e as lacunas nos dois
 sentidos. Scripts e dependências não são verificados. O exit é 0 mesmo com lacunas; a
 paridade é manual (instale os arquivos de destino no host). Verifique também os symlinks
@@ -554,12 +554,12 @@ descartável, e nunca imprima tokens):
       `online`.
 - [ ] `oc-portal sessions <alias> --json` lista as sessões-raiz do host, mais recentes
       primeiro.
-- [ ] `oc-portal browse <alias> <caminho-absoluto-do-host>` lista somente diretórios,
+- [ ] `oc-portal browse <alias> <path>` lista somente diretórios,
       incluindo caminho com espaços/outro drive/UNC no Windows; `..` volta ao pai.
 - [ ] Crie uma pasta temporária no host e rode
-      `oc-portal use <alias> --new-dir <caminho-temporário>`; confirme com
+      `oc-portal use <alias> --new-dir <path>`; confirme com
       `oc-portal status --json` (exit 0 e sessão ativa).
-- [ ] `printf '%s' 'responda apenas: pong' | oc-portal send --json` devolve `.text`
+- [ ] `printf '%s' 'reply only: pong' | oc-portal send --json` devolve `.text`
       igual a `pong`, verbatim; nenhum token aparece em stdout/stderr.
 - [ ] Provoque uma pergunta/permissão no host: `send`/`command` retorna `source` e o agente
       mostra os detalhes; responda no chat com `answer`/`permit` (ou no host); `precheck`

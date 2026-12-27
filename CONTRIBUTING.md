@@ -42,9 +42,7 @@ suite on Ubuntu with Python 3.10 on `push` to `main` and on `pull_request`.
 
 - `bin/oc-portal` is a single Python script with no runtime dependencies; keep Python 3.10
   compatibility and do not add external libraries.
-- Behavior changes require a regression test in `tests/` and an update to `README.md` and
-  `README.pt-BR.md`; when the change affects agent usage, also update
-  `skills/portal/SKILL.md` and/or `commands/portal.md`.
+- Behavior changes require a regression test in `tests/`.
 - **Language:** documentation is canonical in English; when a pt-BR mirror exists, changes
   update both files in the pair. Issues, pull requests, and commit messages may be written
   in English or pt-BR; existing pt-BR history is not rewritten. Behavior changes update

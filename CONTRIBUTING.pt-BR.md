@@ -44,9 +44,7 @@ suíte completa no Ubuntu com Python 3.10 em `push` para `main` e em `pull_reque
 
 - `bin/oc-portal` é um script Python único, sem dependências de runtime; mantenha a
   compatibilidade com Python 3.10 e não adicione bibliotecas externas.
-- Mudanças de comportamento exigem teste de regressão em `tests/` e atualização do
-  `README.md` e do `README.pt-BR.md`; quando a mudança afetar o uso pelo agente, atualize
-  também `skills/portal/SKILL.md` e/ou `commands/portal.md`.
+- Mudanças de comportamento exigem teste de regressão em `tests/`.
 - **Idioma:** documentação canônica em inglês; quando houver espelho em pt-BR, mudanças
   atualizam os dois arquivos do par. Issues, pull requests e mensagens de commit podem ser
   em inglês ou pt-BR; o histórico existente em pt-BR não é reescrito. Mudanças de
