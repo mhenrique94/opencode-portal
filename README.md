@@ -1,7 +1,29 @@
 # Portal — ponte remota entre instâncias OpenCode
 
+[![tests](https://github.com/mhenrique94/opencode-portal/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/mhenrique94/opencode-portal/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)
+
 Assuma uma sessão aberta em outra instância do OpenCode — por exemplo, o desktop — e
 continue a conversa neste chat, como se ela estivesse aqui.
+
+## Índice
+
+- [O que é](#o-que-é)
+- [Início rápido](#início-rápido)
+- [Como funciona](#como-funciona)
+- [Requisitos](#requisitos)
+- [Instalação](#instalação)
+- [Uso](#uso)
+- [Doctor](#doctor)
+- [Segurança](#segurança)
+- [Limitações](#limitações)
+- [Troubleshooting](#troubleshooting)
+- [Desenvolvimento](#desenvolvimento)
+- [Como contribuir](#como-contribuir)
+- [Smoke](#smoke)
+- [Status](#status)
+- [Licença](#licença)
 
 ## O que é
 
@@ -17,6 +39,27 @@ local. Ele conecta este chat a uma instância remota do OpenCode para:
 
 Quem executa o trabalho — LLM, ferramentas, leitura e escrita de arquivos — é o **host**.
 O cliente local só envia a mensagem e mostra o resultado.
+
+## Início rápido
+
+1. Clone o repositório e crie os três symlinks — veja [Instalação](#instalação).
+2. Anexe o [bloco global do AGENTS.md](#bloco-global-do-agentsmd) ao
+   `~/.config/opencode/AGENTS.md`.
+3. No host, gere um link de pareamento (`opencode pair` ou `opencode pair --remote`) e
+   pareie passando o link pelo `stdin`:
+   ```bash
+   oc-portal pair <alias> < link.txt
+   ```
+4. Escolha a instância e a sessão:
+   ```bash
+   oc-portal list --json
+   oc-portal sessions <alias> --json
+   oc-portal use <alias> <sessionID>
+   # ou crie uma sessão em uma pasta do host:
+   oc-portal use <alias> --new-dir <caminho-absoluto-do-host>
+   ```
+5. No chat, use “conecte ao `<alias>`”, envie mensagens normalmente ou rode
+   `/portal <comando> <args>`.
 
 ## Como funciona
 
@@ -58,15 +101,16 @@ Fluxo:
 - **Rede:** acesso HTTPS ao host. Em loopback ou rede privada/LAN, `http://` também é
   aceito, com aviso.
 - **Autenticação:** Basic auth com usuário `opencode` e o token do pareamento como senha.
-- **Instalação:** o clone do repositório precisa ficar em `~/Github/opencode-portal`; a
-  configuração global usa symlinks, nunca cópias.
+- **Instalação:** o clone pode ficar em qualquer diretório; a configuração global usa
+  symlinks, nunca cópias.
 
 ## Instalação
 
-O repositório é a fonte de verdade. Clone-o no caminho esperado:
+O repositório é a fonte de verdade. Clone-o em qualquer diretório — os exemplos usam
+`~/opencode-portal`; use o diretório que preferir:
 
 ```bash
-git clone https://github.com/mhenrique94/opencode-portal ~/Github/opencode-portal
+git clone https://github.com/mhenrique94/opencode-portal ~/opencode-portal
 ```
 
 Se já existir uma cópia antiga nos destinos abaixo, remova-a antes de criar os links.
@@ -74,9 +118,9 @@ Depois, crie os três symlinks:
 
 ```bash
 mkdir -p ~/.local/bin ~/.config/opencode/skills ~/.config/opencode/commands
-ln -s ~/Github/opencode-portal/skills/portal ~/.config/opencode/skills/portal
-ln -s ~/Github/opencode-portal/commands/portal.md ~/.config/opencode/commands/portal.md
-ln -s ~/Github/opencode-portal/bin/oc-portal ~/.local/bin/oc-portal
+ln -s ~/opencode-portal/skills/portal ~/.config/opencode/skills/portal
+ln -s ~/opencode-portal/commands/portal.md ~/.config/opencode/commands/portal.md
+ln -s ~/opencode-portal/bin/oc-portal ~/.local/bin/oc-portal
 ```
 
 Confirme que os links apontam para o repositório, que `~/.local/bin` está no `PATH` e que
@@ -88,6 +132,26 @@ readlink -f ~/.config/opencode/commands/portal.md
 readlink -f ~/.local/bin/oc-portal
 oc-portal --version
 ```
+
+### Preparar o host
+
+O host é a instância do OpenCode que executa o trabalho (LLM, ferramentas e arquivos).
+Ele precisa de:
+
+- **OpenCode 2.5.x** em Linux ou Windows, com o servidor HTTP ativo — o mesmo servidor
+  da Web UI e da API HTTP. Veja a documentação de Web/servidor do OpenCode em
+  <https://opencode.ai/docs/cli/web/>.
+- **Acesso a partir do cliente:** rede privada/LAN/VPN (por exemplo, Tailscale) ou um
+  túnel público via [OpenTunnel](https://github.com/anomalyco/opentunnel). O túnel é
+  público: proteja o host com senha e rotacione o token quando necessário; desligue
+  o túnel quando não estiver em uso.
+
+O host **não precisa** de `oc-portal`, desta skill nem deste comando: a paridade de
+comandos e skills é manual e diagnosticada por `doctor` (veja [Doctor](#doctor)).
+
+Gere o link de pareamento no host com `opencode pair` (acesso local) ou
+`opencode pair --remote` (acesso remoto via OpenTunnel). O link é uma credencial de uso
+único; passe-o em texto pelo `stdin` — imagens de QR code não são decodificadas.
 
 ### Bloco global do AGENTS.md
 
@@ -431,6 +495,49 @@ sentidos. Scripts e dependências não são verificados. O exit é 0 mesmo com l
 paridade é manual (instale os arquivos de destino no host). Verifique também os symlinks
 locais com `readlink -f ~/.config/opencode/skills/portal` e
 `readlink -f ~/.config/opencode/commands/portal.md`.
+
+## Desenvolvimento
+
+Requisitos: Python 3.10+ e somente biblioteca padrão — sem dependências externas.
+Cliente Linux; host Linux ou Windows.
+
+```bash
+# compila o script e os testes
+python3 -m compileall bin/oc-portal tests
+
+# suíte completa (409 testes; ~2,5 min)
+python3 -m unittest discover -s tests
+
+# um arquivo de teste isolado
+python3 -m unittest discover -s tests -p 'test_queue.py' -v
+```
+
+Não é necessário instalar os symlinks para rodar os testes.
+
+| Caminho | Conteúdo |
+|---------|----------|
+| `bin/oc-portal` | CLI e implementação (script Python único, biblioteca padrão) |
+| `skills/portal/SKILL.md` | Skill `portal` usada pelo agente no chat |
+| `commands/portal.md` | Comando `/portal` |
+| `tests/` | Suíte `unittest`, servidor HTTP mock e fixtures de caminhos do Windows |
+| `.github/workflows/tests.yml` | CI: `compileall` + `unittest` no Ubuntu com Python 3.10 |
+| `README.md` / `LICENSE` | Documentação e licença MIT |
+
+O CI roda em `push` para `main` e em `pull_request` para qualquer PR.
+
+## Como contribuir
+
+O guia completo está em [CONTRIBUTING.md](CONTRIBUTING.md); relatos privados de
+vulnerabilidade seguem o [SECURITY.md](SECURITY.md).
+
+O fluxo é: issue (com os templates) → branch a partir da `main` → PR focado → CI verde →
+revisão e merge. Antes de abrir o PR, rode `python3 -m compileall bin/oc-portal tests` e
+`python3 -m unittest discover -s tests`.
+
+- Nunca commite tokens, links de pareamento reais, `.env` ou logs com `Authorization`;
+  use valores dummy em exemplos e testes.
+- A documentação é em pt-BR; mudanças de comportamento atualizam o `README.md` e, quando
+  aplicável, `skills/portal/SKILL.md` e `commands/portal.md`.
 
 ## Smoke
 
