@@ -52,6 +52,16 @@ class LeakTest(PortalScenarioTestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.portal.state_load()["sessionID"], "ses_abc")
 
+        self.server.add_route(
+            "GET", "/api/command", lambda handler, body: (200, {"data": []})
+        )
+        self.server.add_route(
+            "GET", "/api/skill", lambda handler, body: (200, {"data": []})
+        )
+        for argv in (["doctor", "desktop", "--json"], ["doctor", "desktop"]):
+            code, out, _ = self.run_cli_without_leak(argv)
+            self.assertEqual(code, 0, out)
+
         for argv in (["status", "--json"], ["status"]):
             code, _, _ = self.run_cli_without_leak(argv)
             self.assertEqual(code, 0)
@@ -150,6 +160,7 @@ class LeakTest(PortalScenarioTestCase):
             ["use", "desktop", "ses_abc", "--token", FIXTURE_TOKEN],
             ["send", "--token", FIXTURE_TOKEN],
             ["command", "--token", FIXTURE_TOKEN],
+            ["doctor", "desktop", "--token", FIXTURE_TOKEN],
             ["answer", "frm_1", "--token", FIXTURE_TOKEN],
             [
                 "permit",
