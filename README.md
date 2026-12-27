@@ -1,120 +1,123 @@
-# Portal — ponte remota entre instâncias OpenCode
+# Portal — remote bridge between OpenCode instances
 
 [![tests](https://github.com/mhenrique94/opencode-portal/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/mhenrique94/opencode-portal/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)
 
-Assuma uma sessão aberta em outra instância do OpenCode — por exemplo, o desktop — e
-continue a conversa neste chat, como se ela estivesse aqui.
+**English** | [Português (pt-BR)](README.pt-BR.md)
 
-## Índice
+Take over a session open in another OpenCode instance — for example, the desktop — and
+continue the conversation in this chat as if it were here.
 
-- [O que é](#o-que-é)
-- [Início rápido](#início-rápido)
-- [Como funciona](#como-funciona)
-- [Requisitos](#requisitos)
-- [Instalação](#instalação)
-- [Uso](#uso)
+## Table of Contents
+
+- [What it is](#what-it-is)
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Usage](#usage)
 - [Doctor](#doctor)
-- [Segurança](#segurança)
-- [Limitações](#limitações)
+- [Security](#security)
+- [Limitations](#limitations)
 - [Troubleshooting](#troubleshooting)
-- [Desenvolvimento](#desenvolvimento)
-- [Como contribuir](#como-contribuir)
+- [Development](#development)
+- [Contributing](#contributing)
 - [Smoke](#smoke)
 - [Status](#status)
-- [Licença](#licença)
+- [License](#license)
 
-## O que é
+## What it is
 
-O Portal é uma ferramenta **global** do OpenCode, independente do projeto aberto no chat
-local. Ele conecta este chat a uma instância remota do OpenCode para:
+Portal is a **global** OpenCode tool, independent of the project open in the local chat.
+It connects this chat to a remote OpenCode instance to:
 
-- parear um host por link;
-- listar e escolher sessões existentes;
-- criar uma sessão em uma pasta do host, com validação de caminho;
-- enviar mensagens e comandos para a sessão remota;
-- acompanhar o turno e receber apenas o texto final do agente, verbatim;
-- responder perguntas, formulários e permissões sem sair do chat.
+- pair a host via link;
+- list and choose existing sessions;
+- create a session in a host folder, with path validation;
+- send messages and commands to the remote session;
+- follow the turn and receive only the final agent text, verbatim;
+- answer questions, forms, and permissions without leaving the chat.
 
-Quem executa o trabalho — LLM, ferramentas, leitura e escrita de arquivos — é o **host**.
-O cliente local só envia a mensagem e mostra o resultado.
+The **host** does the work — LLM, tools, file reading and writing. The local client only
+sends the message and shows the result.
 
-## Início rápido
+## Quick start
 
-1. Clone o repositório e crie os três symlinks — veja [Instalação](#instalação).
-2. Anexe o [bloco global do AGENTS.md](#bloco-global-do-agentsmd) ao
+1. Clone the repository and create the three symlinks — see
+   [Installation](#installation).
+2. Append the [global AGENTS.md block](#global-agentsmd-block) to
    `~/.config/opencode/AGENTS.md`.
-3. No host, gere um link de pareamento (`opencode pair` ou `opencode pair --remote`) e
-   pareie passando o link pelo `stdin`:
+3. On the host, generate a pairing link (`opencode pair` or `opencode pair --remote`) and
+   pair by passing the link over `stdin`:
    ```bash
    oc-portal pair <alias> < link.txt
    ```
-4. Escolha a instância e a sessão:
+4. Choose the instance and session:
    ```bash
    oc-portal list --json
    oc-portal sessions <alias> --json
    oc-portal use <alias> <sessionID>
-   # ou crie uma sessão em uma pasta do host:
-   oc-portal use <alias> --new-dir <caminho-absoluto-do-host>
+   # or create a session in a host folder:
+   oc-portal use <alias> --new-dir <path>
    ```
-5. No chat, use “conecte ao `<alias>`”, envie mensagens normalmente ou rode
-   `/portal <comando> <args>`.
+5. In the chat, say “connect to `<alias>`”, send messages normally, or run
+   `/portal <command> <args>`.
 
-## Como funciona
+## How it works
 
 ```
 ┌──────────────────────────────┐         ┌──────────────────────────────┐
-│ Cliente local (este chat)    │         │ Host remoto (OpenCode)       │
+│ Local client (this chat)     │         │ Remote host (OpenCode)       │
 │                              │  HTTPS  │                              │
-│ skill portal + /portal       │ + Basic │  /api/info, /api/session     │
+│ portal skill + /portal       │ + Basic │  /api/info, /api/session     │
 │        │                     │ ──────► │  /api/project, /api/fs/list  │
 │        ▼                     │         │  /api/command, /prompt,      │
-│  oc-portal (Python)          │         │  /wait, formulários          │
-│   ├─ registro/estado local   │         │  /api/permission             │
-│   ├─ fila por chat           │ ◄────── │                              │
-│   └─ prompt/wait/extração    │  texto  │  executa LLM e ferramentas   │
-└──────────────────────────────┘  final  └──────────────────────────────┘
+│  oc-portal (Python)          │         │  /wait, forms                │
+│   ├─ local registry/state    │         │  /api/permission             │
+│   ├─ per-chat queue          │ ◄────── │                              │
+│   └─ prompt/wait/extraction  │  final  │  runs LLM and tools          │
+└──────────────────────────────┘  text   └──────────────────────────────┘
 ```
 
-Fluxo:
+Flow:
 
-1. O cliente local guarda o registro das instâncias e o estado ativo de cada chat,
-   isolado por `OPENCODE_SESSION_ID`; dois chats podem manter sessões diferentes.
-2. O pareamento troca o link por um token, gravado em arquivo com permissão `0600` e
-   diretório `0700`.
-3. Cada chat escolhe uma instância e uma sessão; o estado ativo fica isolado por chat.
-4. Ao enviar, o script usa a API do host (`/prompt` + `/wait`/poll + `/message`) e
-   aguarda o turno terminar. Se já houver um envio em andamento no chat, a nova mensagem
-   entra em uma fila local FIFO e espera a vez.
-5. O texto final da assistant volta verbatim; reasoning e tool calls ficam no host.
-6. Formulários e permissões pendentes podem ser respondidos no próprio chat ou no host.
+1. The local client stores the instance registry and the active state of each chat,
+   isolated by `OPENCODE_SESSION_ID`; two chats can keep different sessions.
+2. Pairing exchanges the link for a token, written to a file with `0600` permissions and a
+   `0700` directory.
+3. Each chat chooses an instance and a session; active state is isolated per chat.
+4. On send, the script uses the host API (`/prompt` + `/wait`/poll + `/message`) and waits
+   for the turn to finish. If a send is already in progress in the chat, the new message
+   enters a local FIFO queue and waits its turn.
+5. The assistant's final text returns verbatim; reasoning and tool calls stay on the host.
+6. Pending forms and permissions can be answered in the chat itself or on the host.
 
-## Requisitos
+## Requirements
 
-- **Cliente:** Linux com Python 3.10+ (somente biblioteca padrão; sem `jq`, `curl`,
-  `flock`, `sha256sum` ou `uuidgen`).
-- **Preflight:** `oc-portal --version` e os comandos validam Python 3.10+ e `fcntl`;
-  se faltar, retorna `missing_dependency` (exit 2).
-- **Host:** OpenCode com a API HTTP habilitada, em Linux ou Windows. A versão 2.5.x é a
-  referência do projeto.
-- **Rede:** acesso HTTPS ao host. Em loopback ou rede privada/LAN, `http://` também é
-  aceito, com aviso.
-- **Autenticação:** Basic auth com usuário `opencode` e o token do pareamento como senha.
-- **Instalação:** o clone pode ficar em qualquer diretório; a configuração global usa
-  symlinks, nunca cópias.
+- **Client:** Linux with Python 3.10+ (standard library only; no `jq`, `curl`, `flock`,
+  `sha256sum`, or `uuidgen`).
+- **Preflight:** `oc-portal --version` and the commands validate Python 3.10+ and `fcntl`;
+  if missing, returns `missing_dependency` (exit 2).
+- **Host:** OpenCode with the HTTP API enabled, on Linux or Windows. Version 2.5.x is the
+  project reference.
+- **Network:** HTTPS access to the host. On loopback or a private/LAN network, `http://`
+  is also accepted, with a warning.
+- **Authentication:** Basic auth with user `opencode` and the pairing token as password.
+- **Installation:** the clone can live in any directory; global configuration uses
+  symlinks, never copies.
 
-## Instalação
+## Installation
 
-O repositório é a fonte de verdade. Clone-o em qualquer diretório — os exemplos usam
-`~/opencode-portal`; use o diretório que preferir:
+The repository is the source of truth. Clone it into any directory — the examples use
+`~/opencode-portal`; use whichever directory you prefer:
 
 ```bash
 git clone https://github.com/mhenrique94/opencode-portal ~/opencode-portal
 ```
 
-Se já existir uma cópia antiga nos destinos abaixo, remova-a antes de criar os links.
-Depois, crie os três symlinks:
+If an old copy already exists at the destinations below, remove it before creating the
+links. Then create the three symlinks:
 
 ```bash
 mkdir -p ~/.local/bin ~/.config/opencode/skills ~/.config/opencode/commands
@@ -123,8 +126,8 @@ ln -s ~/opencode-portal/commands/portal.md ~/.config/opencode/commands/portal.md
 ln -s ~/opencode-portal/bin/oc-portal ~/.local/bin/oc-portal
 ```
 
-Confirme que os links apontam para o repositório, que `~/.local/bin` está no `PATH` e que
-o script responde:
+Confirm that the links point to the repository, that `~/.local/bin` is in `PATH`, and that
+the script responds:
 
 ```bash
 readlink -f ~/.config/opencode/skills/portal
@@ -133,449 +136,460 @@ readlink -f ~/.local/bin/oc-portal
 oc-portal --version
 ```
 
-### Preparar o host
+### Prepare the host
 
-O host é a instância do OpenCode que executa o trabalho (LLM, ferramentas e arquivos).
-Ele precisa de:
+The host is the OpenCode instance that does the work (LLM, tools, and files). It needs:
 
-- **OpenCode 2.5.x** em Linux ou Windows, com o servidor HTTP ativo — o mesmo servidor
-  da Web UI e da API HTTP. Veja a documentação de Web/servidor do OpenCode em
+- **OpenCode 2.5.x** on Linux or Windows, with the HTTP server enabled — the same server
+  used by the Web UI and the HTTP API. See the OpenCode Web/server documentation at
   <https://opencode.ai/docs/cli/web/>.
-- **Acesso a partir do cliente:** rede privada/LAN/VPN (por exemplo, Tailscale) ou um
-  túnel público via [OpenTunnel](https://github.com/anomalyco/opentunnel). O túnel é
-  público: proteja o host com senha e rotacione o token quando necessário; desligue
-  o túnel quando não estiver em uso.
+- **Access from the client:** a private network/LAN/VPN (for example, Tailscale) or a
+  public tunnel via [OpenTunnel](https://github.com/anomalyco/opentunnel). The tunnel is
+  public: protect the host with a password and rotate the token when needed; turn off the
+  tunnel when not in use.
 
-O host **não precisa** de `oc-portal`, desta skill nem deste comando: a paridade de
-comandos e skills é manual e diagnosticada por `doctor` (veja [Doctor](#doctor)).
+The host **does not need** `oc-portal`, this skill, or this command: command and skill
+parity is manual and diagnosed by `doctor` (see [Doctor](#doctor)).
 
-Gere o link de pareamento no host com `opencode pair` (acesso local) ou
-`opencode pair --remote` (acesso remoto via OpenTunnel). O link é uma credencial de uso
-único; passe-o em texto pelo `stdin` — imagens de QR code não são decodificadas.
+Generate the pairing link on the host with `opencode pair` (local access) or
+`opencode pair --remote` (remote access via OpenTunnel). The link is a single-use
+credential; pass it as text over `stdin` — QR code images are not decoded.
 
-### Bloco global do AGENTS.md
+### Global AGENTS.md block
 
-O agente só trata a ponte remota como ativa quando o bloco abaixo está no fim de
-`~/.config/opencode/AGENTS.md` (arquivo local, fora do repositório). Anexe-o ao arquivo:
+The agent only treats the remote bridge as active when the block below is at the end of
+`~/.config/opencode/AGENTS.md` (a local file outside the repository). Append it to the
+file:
 
 ```markdown
-## Portal (ponte remota)
-- Se existir `oc-portal`, rode `oc-portal status --json` no início de cada mensagem.
-  Exit 0 com `.active == true`: encaminhe a mensagem com `oc-portal send --json`, texto
-  por arquivo/stdin, e responda somente com `.text`, sem comentários locais. Se já houver
-  envio em voo, o `send` entra na fila e imprime `na fila…`.
-- Exit 1 (sem conexão): comportamento local normal. Exit 2 ou `ok:false`: mostre o erro
-  e **não** execute a mensagem localmente.
-- Se `send` falhar: mostre `error.message` e não execute localmente. Em `question`/
-  `permission_required`, mostre os detalhes e siga a skill `portal` (`answer`/`permit`
-  após decisão explícita; `source:"precheck"` → envio normal; `source:"turn"` →
-  `send --retry`). Nunca responda/decida sozinho.
-- Comandos remotos usam `/portal <nome> <args>`; "desconecte" encerra com `oc-portal off`
-  (funciona mesmo com `send` em andamento e limpa a fila).
+## Portal (remote bridge)
+- If `oc-portal` exists, run `oc-portal status --json` at the start of each message.
+  Exit 0 with `.active == true`: forward the message with `oc-portal send --json`, text
+  via file/stdin, and reply only with `.text`, with no local comments. If a send is
+  already in flight, `send` enters the queue and prints `na fila…`.
+- Exit 1 (no connection): normal local behavior. Exit 2 or `ok:false`: show the error
+  and do **not** execute the message locally.
+- If `send` fails: show `error.message` and do not execute locally. On `question`/
+  `permission_required`, show the details and follow the `portal` skill (`answer`/`permit`
+  after an explicit decision; `source:"precheck"` → normal send; `source:"turn"` →
+  `send --retry`). Never answer/decide on your own.
+- Remote commands use `/portal <name> <args>`; "disconnect" ends with `oc-portal off`
+  (works even with `send` in flight and clears the queue).
 ```
 
-Confirme que o bloco está presente:
+Confirm that the block is present:
 
 ```bash
-grep -n 'Portal (ponte remota)' ~/.config/opencode/AGENTS.md
+grep -n 'Portal (remote bridge)' ~/.config/opencode/AGENTS.md
 ```
 
-### Pareamento e rotação de token
+### Pairing and token rotation
 
-Gere um link de pareamento novo no host (`opencode pair` ou `opencode pair --remote` para
-acesso remoto). O link é uma credencial de uso único: gere na hora e não o reutilize.
-Passe o link ou o texto do QR pelo `stdin`; imagens/PNG não são decodificadas:
+Generate a new pairing link on the host (`opencode pair` or `opencode pair --remote` for
+remote access). The link is a single-use credential: generate it on the spot and do not
+reuse it. Pass the link or QR text over `stdin`; images/PNG are not decoded:
 
 ```bash
 oc-portal pair desktop < link.txt
 ```
 
-- O alias usa apenas minúsculas, dígitos e hífens.
-- Se o QR tiver várias URLs, elas são ordenadas (`https` público → `http` privado/LAN →
-  loopback), deduplicadas e tentadas nessa ordem até uma redimir o código. Link que só
-  aponta para loopback é rejeitado; gere-o com `opencode pair --remote`.
-- Host público exige `https://`; `http://` é aceito apenas em loopback ou rede privada/LAN,
-  com aviso no `stderr`.
-- O texto e o `--json` mostram o alias, a URL escolhida, o hostname e a versão — nunca o
-  token. Confirme com o usuário a URL/hostname escolhidos antes de usar a credencial.
-- O token fica em `~/.local/share/opencode/remote/<alias>.token`, com modo `0600`, e é
-  gravado pelo script sem aparecer na saída.
+- The alias uses only lowercase letters, digits, and hyphens.
+- If the QR has multiple URLs, they are ordered (public `https` → private/LAN `http` →
+  loopback), deduplicated, and tried in that order until one redeems the code. A link that
+  only points to loopback is rejected; generate it with `opencode pair --remote`.
+- A public host requires `https://`; `http://` is accepted only on loopback or a
+  private/LAN network, with a warning on `stderr`.
+- Text output and `--json` show the alias, the chosen URL, the hostname, and the version —
+  never the token. Confirm the chosen URL/hostname with the user before using the
+  credential.
+- The token is stored at `~/.local/share/opencode/remote/<alias>.token`, mode `0600`, and
+  is written by the script without appearing in the output.
 
-Para **rotacionar a URL/token** ou importar um token existente, use `pair --url` e passe o
-token pelo `stdin` (nunca em `--url`, argumento ou variável de shell visível):
+To **rotate the URL/token** or import an existing token, use `pair --url` and pass the
+token over `stdin` (never in `--url`, an argument, or a visible shell variable):
 
 ```bash
-oc-portal pair desktop --url https://host.exemplo < token-antigo.token
+oc-portal pair desktop --url https://host.example < old-token.token
 ```
 
-O script valida `/api/info` **antes** de sobrescrever. Se o alias já existir e a validação
-falhar (401 ou rede), a URL e o token antigos são preservados; alias novo não é gravado em
-falha. Token puro só é aceito junto com `--url`.
+The script validates `/api/info` **before** overwriting. If the alias already exists and
+validation fails (401 or network), the old URL and token are preserved; a new alias is not
+written on failure. A plain token is accepted only together with `--url`.
 
-A migração **não apaga** o arquivo de token antigo. Depois de confirmar que `/api/info`
-responde 200 no alias, remova o arquivo antigo manualmente e confira que o novo está em
+Migration **does not delete** the old token file. After confirming that `/api/info`
+responds 200 on the alias, remove the old file manually and check that the new one is
 `0600`.
 
-## Uso
+## Usage
 
-Com a skill `portal` instalada, o fluxo no chat é:
+With the `portal` skill installed, the chat flow is:
 
-1. Peça para conectar: “conecte ao desktop”. O agente lista as instâncias (`oc-portal list
-   --json`) e as sessões-raiz do host (`sessions`), e você escolhe onde trabalhar.
-2. Para uma sessão nova, o agente mostra até 5 projetos recentes (`projects`) e a opção
-   “outra pasta”; a navegação usa `browse` (somente diretórios, com `..` e caminho atual)
-   ou um caminho absoluto digitado. `use <alias> --new-dir <path>` valida a pasta via
-   `fs/list` e cria a sessão. Use caminhos absolutos do host: `~` não é expandido, e
-   pastas com espaços, outro drive e caminhos UNC do Windows são aceitos.
-3. Depois de conectado, mensagens comuns são enviadas à sessão remota (`oc-portal send
-   --json`, texto pelo `stdin`) e o agente mostra apenas o texto final, verbatim. O único
-   feedback local é `processando…` (e `na fila…` quando houver envio em andamento).
-4. `/portal <comando> <args>` executa um comando na sessão remota. Se o comando não
-   existir no host (`command_not_found`), a tarefa é reenviada como prompt natural via
-   `send`. Comandos com barra digitados **sem** `/portal` continuam sendo resolvidos pelo
-   cliente local.
-5. Perguntas e permissões pendentes são mostradas com detalhes; você decide no chat (e o
-   agente usa `answer`/`permit`) ou no próprio host. Formulários, permissões `required` e
-   pedidos negados exigem decisão explícita; no modo padrão (`--auto`), permissões não
-   `required` podem ser auto-aprovadas como `once`; com `--ask`, nada é auto-aprovado.
-6. Diga “desconecte” para encerrar, limpar a fila do chat e voltar ao comportamento local.
+1. Ask to connect: “connect to desktop”. The agent lists the instances (`oc-portal list
+   --json`) and the host's root sessions (`sessions`), and you choose where to work.
+2. For a new session, the agent shows up to 5 recent projects (`projects`) and the “other
+   folder” option; navigation uses `browse` (directories only, with `..` and the current
+   path) or a typed absolute path. `use <alias> --new-dir <path>`
+   validates the folder via `fs/list` and creates the session. Use absolute host paths:
+   `~` is not expanded, and folders with spaces, another drive, and Windows UNC paths are
+   accepted.
+3. Once connected, regular messages are sent to the remote session (`oc-portal send
+   --json`, text via `stdin`) and the agent shows only the final text, verbatim. The only
+   local feedback is `processando…` (and `na fila…` when a send is in flight).
+4. `/portal <command> <args>` runs a command in the remote session. If the command does
+   not exist on the host (`command_not_found`), the task is resent as a natural-language
+   prompt via `send`. Slash commands typed **without** `/portal` are still resolved by the
+   local client.
+5. Pending questions and permissions are shown with details; you decide in the chat (and
+   the agent uses `answer`/`permit`) or on the host itself. Forms, `required` permissions,
+   and denied requests require an explicit decision; in the default mode (`--auto`),
+   non-`required` permissions may be auto-approved as `once`; with `--ask`, nothing is
+   auto-approved.
+6. Say “disconnect” to end, clear the chat queue, and return to local behavior.
 
-### Auto-aprovação e `--ask`
+### Auto-approval and `--ask`
 
-`use` grava `auto` no estado ativo. O padrão (`--auto`/`auto:true`) auto-aprova `once`
-somente permissões **não** `required`; pedidos `required` e negados nunca são
-auto-aprovados. Com `--ask` (`auto:false`), toda permissão é reportada e nada é
-auto-aprovado. O usuário decide no chat via `permit` ou no host.
+`use` writes `auto` to the active state. The default (`--auto`/`auto:true`) auto-approves
+`once` only for **non**-`required` permissions; `required` and denied requests are never
+auto-approved. With `--ask` (`auto:false`), every permission is reported and nothing is
+auto-approved. The user decides in the chat via `permit` or on the host.
 
-### Fila e concorrência
+### Queue and concurrency
 
-- A fila é local e FIFO **por chat**: um `send`/`command` por vez; o segundo entra como
-  `queued`, imprime `na fila…` e espera a vez. Cada envio recebe seu próprio `idle` e seu
-  próprio texto final, na ordem.
-- `use` e `off` limpam a fila do chat (itens `queued` e registro em voo); o envio em
-  andamento detecta a mudança no próximo poll e sai com `state_changed`/`not_connected`,
-  sem regravar estado/fila. A sessão remota continua.
-- `send --retry` reusa o `messageID`, o baseline e o tempo do item em voo/falho
-  correspondente ao mesmo texto e sessão (`textHash`), evitando duplicar o prompt.
-  `--retry` sem item correspondente retorna `invalid_usage`.
-- `use --new-dir --retry` reusa o `id` da sessão em criação após timeout, evitando sessões
-  duplicadas.
-- `command` **não tem idempotência**: o endpoint não aceita `id`; em timeout, avise que o
-  comando pode ter sido executado e **não repita automaticamente**. Após pergunta ou
-  permissão de `source:"turn"`, não repita o comando; se precisar do texto final, continue
-  com `send`. Se a pendência veio da pré-checagem (`source:"precheck"`), o comando ainda
-  não foi enviado e pode ser executado depois da resposta.
+- The queue is local and FIFO **per chat**: one `send`/`command` at a time; the second one
+  is `queued`, prints `na fila…`, and waits its turn. Each send gets its own `idle` and its
+  own final text, in order.
+- `use` and `off` clear the chat queue (`queued` items and the in-flight record); an
+  in-progress send detects the change on the next poll and exits with
+  `state_changed`/`not_connected`, without rewriting state/queue. The remote session
+  continues.
+- `send --retry` reuses the `messageID`, baseline, and timing of the in-flight/failed item
+  matching the same text and session (`textHash`), avoiding duplicate prompts. `--retry`
+  with no matching item returns `invalid_usage`.
+- `use --new-dir --retry` reuses the `id` of the session being created after a timeout,
+  avoiding duplicate sessions.
+- `command` **has no idempotency**: the endpoint does not accept `id`; on timeout, warn that
+  the command may have been executed and **do not retry automatically**. After a question
+  or permission with `source:"turn"`, do not repeat the command; if you need the final
+  text, continue with `send`. If the pending item came from the precheck
+  (`source:"precheck"`), the command has not been sent yet and can run after the answer.
 
-### Formulários, perguntas e permissões
+### Forms, questions, and permissions
 
-- `question` retorna o formulário com `{form, source}`. A skill renderiza o formulário de
-  forma guiada: título/descrição, opções com labels, seleção única ou múltipla,
-  `required`, `options`/`custom`, `when`/`hidden` e default. Após decisão explícita, monte
-  o `Form.Answer` e envie o JSON pelo `stdin`:
-  `oc-portal answer <formID> --session <sessionID> < resposta.json`.
-- `permission_required` retorna `{permission, source}` com ação e recursos. Após decisão
-  explícita: `oc-portal permit <requestID> --decision once|always|reject [--message M]`.
-- `source` é `precheck` quando o prompt ainda **não** foi enviado: responda e envie
-  normalmente (sem `--retry`). É `turn` quando o prompt já foi admitido: responda e use
-  `send --retry`, que usa o baseline original e não duplica o prompt.
-- `external` (por exemplo, um formulário que exige decisão no host) não é respondível no
-  chat: a skill mostra a URL e instrui a resolver no host.
-- `answer`/`permit` só aceitam ids da sessão ativa ou de filhas ativas; nunca respondem
-  sem input explícito. Ids já resolvidos devolvem `settled:true`.
+- `question` returns the form with `{form, source}`. The skill renders the form in a guided
+  way: title/description, options with labels, single or multiple selection, `required`,
+  `options`/`custom`, `when`/`hidden`, and default. After an explicit decision, assemble
+  `Form.Answer` and send the JSON over `stdin`:
+  `oc-portal answer <formID> --session <sessionID> < response.json`.
+- `permission_required` returns `{permission, source}` with action and resources. After an
+  explicit decision: `oc-portal permit <requestID> --decision once|always|reject [--message M]`.
+- `source` is `precheck` when the prompt has **not** been sent yet: answer and send
+  normally (no `--retry`). It is `turn` when the prompt has already been admitted: answer
+  and use `send --retry`, which uses the original baseline and does not duplicate the
+  prompt.
+- `external` (for example, a form that requires a decision on the host) cannot be answered
+  in the chat: the skill shows the URL and instructs you to resolve it on the host.
+- `answer`/`permit` only accept IDs from the active session or active children; they never
+  answer without explicit input. Already-settled IDs return `settled:true`.
 
-### Comandos remotos
+### Remote commands
 
-- `/portal <nome> <args>` (ou `oc-portal command <nome> <args> --json`) executa na sessão
-  ativa do host e entra na mesma fila FIFO do chat.
-- O comando precisa existir no host; `command_not_found` orienta reenviar a tarefa como
-  prompt natural via `send`.
-- Em timeout, a ponte avisa que o comando pode ter sido executado e não repete
-  automaticamente. Em pergunta/permissão durante o comando, siga a regra de `source`:
-  `precheck` pode ser reexecutado após a resposta; `turn` não é repetido.
-- `/portal` sem conexão ativa retorna erro claro com instrução para conectar.
+- `/portal <name> <args>` (or `oc-portal command <name> <args> --json`) runs in the host's
+  active session and enters the same chat FIFO queue.
+- The command must exist on the host; `command_not_found` guides you to resend the task as
+  a natural-language prompt via `send`.
+- On timeout, the bridge warns that the command may have been executed and does not retry
+  automatically. On a question/permission during the command, follow the `source` rule:
+  `precheck` may be re-run after the answer; `turn` is not repeated.
+- `/portal` with no active connection returns a clear error with instructions to connect.
 
-### Tarefas longas e background
+### Long-running and background tasks
 
-- `send`/`command` aguardam o término por `/wait` (long-poll) e polling, verificando
-  jobs, inbox e sessões ativas; subagentes são aguardados antes do texto final.
-- Não há timeout interno que mate a sessão remota. O agente pode rodar o `send` em
-  background do harness e reportar o `.text` ao concluir; avise o usuário antes de iniciar
-  a tarefa remota.
-- Jobs de shell/imagem/vídeo/codemode que continuam rodando quando a sessão fica idle são
-  reportados no campo `background` (com `kind`, `id` e título quando disponível), sem
-  prender o `send` para sempre.
-- Assistant com `finish:"length"` ou `"content-filter"` devolve o texto com aviso no
-  `stderr`; `finish:"error"` vira `remote_error`; `no_response` ocorre após um idle novo
-  `succeeded` sem texto, ou após `failed`/`interrupted` sem detalhe de erro — a ponte
-  nunca inventa resposta nem devolve narração intermediária.
+- `send`/`command` wait for completion via `/wait` (long-poll) and polling, checking jobs,
+  inbox, and active sessions; subagents are awaited before the final text.
+- There is no internal timeout that kills the remote session. The agent can run `send` in
+  the harness background and report `.text` when it completes; warn the user before
+  starting the remote task.
+- Shell/image/video/codemode jobs that keep running when the session becomes idle are
+  reported in the `background` field (with `kind`, `id`, and title when available), without
+  holding `send` forever.
+- An assistant with `finish:"length"` or `"content-filter"` returns the text with a warning
+  on `stderr`; `finish:"error"` becomes `remote_error`; `no_response` occurs after a new
+  `succeeded` idle with no text, or after `failed`/`interrupted` with no error detail — the
+  bridge never invents a response or returns intermediate narration.
 
-### Desconexão e status
+### Disconnect and status
 
-- “desconecte” → `oc-portal off`: remove o estado ativo e a fila do chat; é idempotente e
-  funciona mesmo com um `send` em andamento (o envio para no próximo poll; a sessão
-  remota continua).
-- `oc-portal status --json` lê o estado local **sem rede**: exit `0` quando ativo (com
-  `alias`, `sessionID`, `title`, `directory` e contagem da fila), `1` quando inativo
-  (inclusive sem `OPENCODE_SESSION_ID`) e `2` quando o estado é inválido.
+- “disconnect” → `oc-portal off`: removes the active state and the chat queue; it is
+  idempotent and works even with a `send` in progress (the send stops on the next poll; the
+  remote session continues).
+- `oc-portal status --json` reads local state **without network**: exit `0` when active
+  (with `alias`, `sessionID`, `title`, `directory`, and queue count), `1` when inactive
+  (including without `OPENCODE_SESSION_ID`), and `2` when the state is invalid.
 
-### Resumo dos comandos
+### Command summary
 
-| Comando | Função |
-|---------|--------|
-| `oc-portal list [--json]` | Lista instâncias registradas e status online/offline/auth. |
-| `oc-portal pair <alias> [--url <url>] [--json]` | Pareia por link no stdin ou importa/rotaciona token com `--url` + token no stdin. |
-| `oc-portal sessions <alias> [--limit N] [--json]` | Lista sessões-raiz do host (default 20; 1..100). |
-| `oc-portal projects <alias> [--json]` | Lista projetos recentes do host (exclui `global`). |
-| `oc-portal browse <alias> [path] [--json]` | Navega pastas do host (somente diretórios). |
-| `oc-portal use <alias> <sessionID> [--ask\|--auto] [--json]` | Ativa uma sessão existente no chat. |
-| `oc-portal use <alias> --new-dir <path> [--title T] [--retry] [--ask\|--auto] [--json]` | Cria e ativa uma sessão em pasta absoluta do host. |
-| `oc-portal send [--retry] [--json]` | Envia a mensagem do stdin à sessão ativa. |
-| `oc-portal command <name> [args] [--json]` | Executa um comando remoto na sessão ativa. |
-| `oc-portal answer <formID> [--session <id>] [--json]` | Responde um formulário com JSON pelo stdin. |
-| `oc-portal permit <requestID> --decision once\|always\|reject [--message M] [--session <id>] [--json]` | Responde uma permissão localmente. |
-| `oc-portal status [--json]` | Mostra o estado ativo do chat sem rede. |
-| `oc-portal off [--json]` | Remove o estado ativo e a fila do chat. |
-| `oc-portal doctor <alias> [--dir <path>] [--json]` | Compara comandos/skills locais e do host por nome. |
+| Command | Purpose |
+|---------|---------|
+| `oc-portal list [--json]` | Lists registered instances and online/offline/auth status. |
+| `oc-portal pair <alias> [--url <url>] [--json]` | Pairs via link on stdin or imports/rotates a token with `--url` + token on stdin. |
+| `oc-portal sessions <alias> [--limit N] [--json]` | Lists the host's root sessions (default 20; 1..100). |
+| `oc-portal projects <alias> [--json]` | Lists the host's recent projects (excludes `global`). |
+| `oc-portal browse <alias> [path] [--json]` | Navigates host folders (directories only). |
+| `oc-portal use <alias> <sessionID> [--ask\|--auto] [--json]` | Activates an existing session in the chat. |
+| `oc-portal use <alias> --new-dir <path> [--title T] [--retry] [--ask\|--auto] [--json]` | Creates and activates a session in an absolute host folder. |
+| `oc-portal send [--retry] [--json]` | Sends the message from stdin to the active session. |
+| `oc-portal command <name> [args] [--json]` | Runs a remote command in the active session. |
+| `oc-portal answer <formID> [--session <id>] [--json]` | Answers a form with JSON from stdin. |
+| `oc-portal permit <requestID> --decision once\|always\|reject [--message M] [--session <id>] [--json]` | Answers a permission locally. |
+| `oc-portal status [--json]` | Shows the chat's active state without network. |
+| `oc-portal off [--json]` | Removes the active state and the chat queue. |
+| `oc-portal doctor <alias> [--dir <path>] [--json]` | Compares local and host commands/skills by name. |
 
-Flags globais: `--json` (um único documento JSON no stdout), `--help` e `--` (encerra as
-flags; o restante vira argumento literal). `--version` é uso direto
-(`oc-portal --version`), não flag de subcomando.
+Global flags: `--json` (a single JSON document on stdout), `--help`, and `--` (ends flags;
+the rest becomes a literal argument). `--version` is a direct invocation
+(`oc-portal --version`), not a subcommand flag.
 
-Exit codes: `0` sucesso; `1` `status` sem conexão ativa; `2` uso inválido, dependência
-ausente ou pré-condição local (`not_connected`, `state_changed`, `unknown_alias`,
-`invalid_url`, `invalid_state`, `invalid_answer`, `--retry` sem item, mensagem vazia); `3`
-`offline`/`unauthorized`; `4` `remote_error`, `internal_error`, `busy`, `question`,
-`permission_required`, `prompt_conflict`, `session_not_found`, `command_not_found` ou
-`no_response`; `5` `timeout` de rede/espera.
+Exit codes: `0` success; `1` `status` with no active connection; `2` invalid usage, missing
+dependency, or local precondition (`not_connected`, `state_changed`, `unknown_alias`,
+`invalid_url`, `invalid_state`, `invalid_answer`, `--retry` with no item, empty message);
+`3` `offline`/`unauthorized`; `4` `remote_error`, `internal_error`, `busy`, `question`,
+`permission_required`, `prompt_conflict`, `session_not_found`, `command_not_found`, or
+`no_response`; `5` network/wait `timeout`.
 
 ## Doctor
 
-`oc-portal doctor <alias> [--dir <path>] [--json]` compara os comandos e skills globais
-locais com os do host **por nome**:
+`oc-portal doctor <alias> [--dir <path>] [--json]` compares local global commands and
+skills with the host's **by name**:
 
-- comandos locais: `~/.config/opencode/commands/*.md` (nome = arquivo sem `.md`);
-- skills locais: `~/.config/opencode/skills/*/SKILL.md` (nome = `name` do frontmatter);
-- symlinks de arquivo/diretório são seguidos; o nome `portal` é excluído das listas locais
-  e do host;
-- consulta `GET /api/command` e `GET /api/skill` no diretório ativo, em `--dir` (caminho
-  absoluto do host) ou sem `location` (global) quando não há estado ativo desse alias e
-  nem `--dir`;
-- reporta `local`, `host`, `missingOnHost`, `onlyOnHost` e `hostVersion` (versão obtida de
-  `/api/info`; `null` se o host não informar `version`).
+- local commands: `~/.config/opencode/commands/*.md` (name = file without `.md`);
+- local skills: `~/.config/opencode/skills/*/SKILL.md` (name = frontmatter `name`);
+- file/directory symlinks are followed; the name `portal` is excluded from local and host
+  lists;
+- queries `GET /api/command` and `GET /api/skill` in the active directory, in `--dir` (an
+  absolute host path), or without `location` (global) when there is no active state for
+  that alias and no `--dir`;
+- reports `local`, `host`, `missingOnHost`, `onlyOnHost`, and `hostVersion` (version from
+  `/api/info`; `null` if the host does not report `version`).
 
-A comparação é **apenas por nome**: scripts, dependências e argumentos de comandos e
-skills não são verificados. O comando sai com exit 0 quando o host respondeu, mesmo com
-lacunas; o texto informa que a comparação é por nome e que scripts/dependências não são
-verificados. A paridade de comandos/skills no host é manual: o host não precisa de
-`oc-portal`; copie apenas os comandos/skills de destino para a instância remota. Rode
-`doctor` quando um comando falhar no host ou o usuário perguntar o que falta.
+The comparison is **by name only**: scripts, dependencies, and arguments of commands and
+skills are not checked. The command exits 0 when the host responded, even with gaps; the
+text states that the comparison is by name and that scripts/dependencies are not checked.
+Command/skill parity on the host is manual: the host does not need `oc-portal`; copy only
+the target commands/skills to the remote instance. Run `doctor` when a command fails on
+the host or the user asks what is missing.
 
-## Segurança
+## Security
 
-- O token é uma credencial: fica apenas em
-  `~/.local/share/opencode/remote/<alias>.token`, com modo `0600` e diretório `0700`;
-  nunca é impresso, logado, passado em `argv` ou incluído em JSON.
-- O link de pareamento é uma credencial de uso único: gere na hora e não reutilize.
-- Links e tokens entram por `stdin`; o token fica armazenado em arquivo `0600`.
-- Se o token estiver legível por outros usuários, o script tenta corrigir para `0600`; se
-  não conseguir, recusa usá-lo.
-- O repositório é a fonte de verdade: `~/.config/opencode` e `~/.local/bin` recebem
-  apenas symlinks, sem cópias que possam divergir.
-- Imagens de QR code não são decodificadas: o pareamento é feito pelo link em texto.
-- O túnel OpenTunnel é público: prefira uma rede privada (por exemplo, Tailscale), rotacione
-  o token quando necessário e desligue o túnel quando não estiver em uso.
+- The token is a credential: it lives only at
+  `~/.local/share/opencode/remote/<alias>.token`, with mode `0600` and directory `0700`;
+  it is never printed, logged, passed in `argv`, or included in JSON.
+- The pairing link is a single-use credential: generate it on the spot and do not reuse it.
+- Links and tokens enter via `stdin`; the token is stored in a `0600` file.
+- If the token is readable by other users, the script tries to fix it to `0600`; if it
+  cannot, it refuses to use it.
+- The repository is the source of truth: `~/.config/opencode` and `~/.local/bin` receive
+  only symlinks, with no copies that could diverge.
+- QR code images are not decoded: pairing is done via the link in text.
+- The OpenTunnel tunnel is public: prefer a private network (for example, Tailscale),
+  rotate the token when needed, and turn off the tunnel when not in use.
 
-## Limitações
+## Limitations
 
-- Cliente Linux apenas (macOS e Windows local estão fora de escopo); o host pode ser Linux
-  ou Windows.
-- Não há leitura nem edição de arquivos remotos pelo cliente local: todo o trabalho
-  acontece no host.
-- Reasoning, tool calls e eventos intermediários não são espelhados; o cliente local
-  recebe apenas o texto final, exceto por perguntas/permissões pendentes e pelo campo
-  `background` de tarefas longas.
-- Comandos e skills são locais a cada instância: o host precisa ter os seus, e a paridade
-  é manual e **por nome** (`doctor` diagnostica; scripts/dependências não são verificados).
-- Comandos com barra digitados sem `/portal` continuam sendo resolvidos pelo cliente
-  local (por exemplo, `/implement`).
-- O host precisa estar acessível (LAN ou túnel) e previamente pareado; não há descoberta
-  automática de rede.
-- A criação de sessão com uma pasta nova (`POST /api/session`) **persiste o projeto** no
-  host. `browse` (`fs/list`) não persiste, mas também não valida a existência futura da
-  pasta: se ela desaparecer antes do primeiro request, o host responde 404 e é preciso
-  escolher outra. `~` não é expandido pelo host; informe um caminho absoluto.
-- Os endpoints `/api/experimental/session/{id}/wait` e `/api/experimental/job` são
-  experimentais do host: se `/wait` não existir, a ponte cai para polling de
-  `GET /api/session/{id}`; mudanças nesses endpoints podem exigir atualização. A ponte
-  não usa `opencode run`, `GET /api/location` nem `experimental.machines`.
-- `command` não tem `id` idempotente no contrato do host; em timeout pode ter sido
-  executado e não é repetido automaticamente. `send` usa `messageID` idempotente e aceita
-  `--retry`.
-- A checagem de sessão ocupada (`busy`) é best-effort e não atômica: a API não tem recusa
-  atômica e o host pode aceitar um `steer` concorrente.
-- Formulários e permissões `required` nunca são respondidos automaticamente; pedidos
-  negados nunca são auto-aprovados. Com `auto:true` (padrão), apenas permissões não
-  `required` podem ser auto-aprovadas como `once`; com `--ask`, nada é auto-aprovado.
-  `external` só pode ser resolvido no host.
+- Linux client only (local macOS and Windows are out of scope); the host may be Linux or
+  Windows.
+- There is no remote file reading or editing from the local client: all work happens on
+  the host.
+- Reasoning, tool calls, and intermediate events are not mirrored; the local client
+  receives only the final text, except for pending questions/permissions and the
+  `background` field for long-running tasks.
+- Commands and skills are local to each instance: the host needs its own, and parity is
+  manual and **by name** (`doctor` diagnoses; scripts/dependencies are not checked).
+- Slash commands typed without `/portal` are still resolved by the local client (for
+  example, `/implement`).
+- The host must be reachable (LAN or tunnel) and previously paired; there is no automatic
+  network discovery.
+- Creating a session with a new folder (`POST /api/session`) **persists the project** on
+  the host. `browse` (`fs/list`) does not persist, but it also does not validate that the
+  folder will still exist: if it disappears before the first request, the host responds
+  404 and you need to choose another one. `~` is not expanded by the host; provide an
+  absolute path.
+- The `/api/experimental/session/{id}/wait` and `/api/experimental/job` endpoints are
+  experimental on the host: if `/wait` does not exist, the bridge falls back to polling
+  `GET /api/session/{id}`; changes to these endpoints may require an update. The bridge
+  does not use `opencode run`, `GET /api/location`, or `experimental.machines`.
+- `command` has no idempotent `id` in the host contract; on timeout it may have been
+  executed and is not retried automatically. `send` uses an idempotent `messageID` and
+  accepts `--retry`.
+- The busy session check (`busy`) is best-effort and not atomic: the API has no atomic
+  refusal and the host may accept a concurrent `steer`.
+- Forms and `required` permissions are never answered automatically; denied requests are
+  never auto-approved. With `auto:true` (default), only non-`required` permissions may be
+  auto-approved as `once`; with `--ask`, nothing is auto-approved. `external` can only be
+  resolved on the host.
 
 ## Troubleshooting
 
 ### `unauthorized` (HTTP 401, exit 3)
 
-Token ausente, inválido ou revogado. O estado ativo e a fila são preservados e o token não
-é apagado silenciosamente. Gere um link novo e refaça o pareamento
-(`oc-portal pair <alias>`) ou rotacione com `oc-portal pair <alias> --url <url>` passando o
-token pelo `stdin`. Depois de revalidar a sessão/token, retome com `oc-portal use` ou
-`send --retry` conforme o caso.
+Token missing, invalid, or revoked. The active state and queue are preserved and the token
+is not deleted silently. Generate a new link and pair again (`oc-portal pair <alias>`) or
+rotate with `oc-portal pair <alias> --url <url>` passing the token over `stdin`. After
+revalidating the session/token, resume with `oc-portal use` or `send --retry` as
+appropriate.
 
-### `offline` / túnel caído (exit 3)
+### `offline` / tunnel down (exit 3)
 
-O host ou o túnel não respondeu (erro de rede ou conexão recusada). Confira o host e o
-túnel e rode `oc-portal list` para ver o status (online/offline/auth). Estado e fila são
-preservados; quando o host voltar, `send --retry` reusa o `messageID` e não duplica o
-prompt. Se o envio caiu no meio de um turno, `send --retry` retoma o item em voo; `--retry`
-sem item retorna `invalid_usage`.
+The host or the tunnel did not respond (network error or connection refused). Check the
+host and the tunnel and run `oc-portal list` to see the status (online/offline/auth). State
+and queue are preserved; when the host returns, `send --retry` reuses the `messageID` and
+does not duplicate the prompt. If the send dropped mid-turn, `send --retry` resumes the
+in-flight item; `--retry` with no item returns `invalid_usage`.
 
 ### `timeout` (exit 5)
 
-Timeout de rede/espera. Em `send`, o turno remoto pode continuar rodando; o estado e a
-fila são preservados. Use `send --retry` (mesmo `messageID`/baseline) ou aguarde o harness
-reportar uma tarefa em background. Em `command`, a mensagem avisa que o comando pode ter
-sido executado: **não repita automaticamente**; se precisar do resultado, use `send` em
-prompt natural. `no_response` aparece quando o host termina sem texto (idle `succeeded` sem
-texto, ou `failed`/`interrupted` sem detalhe de erro); reporte e não invente resposta.
+Network/wait timeout. On `send`, the remote turn may keep running; state and queue are
+preserved. Use `send --retry` (same `messageID`/baseline) or wait for the harness to report
+a background task. On `command`, the message warns that the command may have been
+executed: **do not retry automatically**; if you need the result, use `send` with a natural
+prompt. `no_response` appears when the host finishes without text (`succeeded` idle with no
+text, or `failed`/`interrupted` with no error detail); report it and do not invent a
+response.
 
 ### `busy` (exit 4)
 
-A sessão remota está ocupada (`time.busy` presente e `time.idle` ausente ou anterior). A
-checagem é best-effort; a ponte não envia o prompt quando detecta `busy`, mas a API não tem
-recusa atômica e um `steer` concorrente pode ser aceito pelo host. Aguarde o host terminar
-ou escolha outra sessão; não reenvie em loop.
+The remote session is busy (`time.busy` present and `time.idle` absent or earlier). The
+check is best-effort; the bridge does not send the prompt when it detects `busy`, but the
+API has no atomic refusal and a concurrent `steer` may be accepted by the host. Wait for
+the host to finish or choose another session; do not resend in a loop.
 
-### Formulário ou permissão pendente (`question`/`permission_required`, exit 4)
+### Pending form or permission (`question`/`permission_required`, exit 4)
 
-Não é falha da ponte: é uma decisão do usuário. O estado e o item da fila são preservados.
-Mostre o formulário/permissão com detalhes e deixe o usuário decidir no chat
-(`answer`/`permit`) ou no host; não responda formulários, permissões `required` nem
-negadas sozinho. Use `source`: `precheck` significa que o prompt/comando ainda não foi
-enviado — responda e envie normalmente; `turn` significa que o prompt foi admitido —
-responda e use `send --retry` (não repita `command` já enviado). Formulários `external`
-devem ser resolvidos no host. Com `--ask`, toda permissão é reportada; `required` e
-negadas nunca são auto-aprovadas.
+This is not a bridge failure: it is a user decision. State and the queue item are
+preserved. Show the form/permission with details and let the user decide in the chat
+(`answer`/`permit`) or on the host; do not answer forms, `required` permissions, or denied
+ones on your own. Use `source`: `precheck` means the prompt/command has not been sent yet —
+answer and send normally; `turn` means the prompt was admitted — answer and use
+`send --retry` (do not repeat an already-sent `command`). `external` forms must be resolved
+on the host. With `--ask`, every permission is reported; `required` and denied ones are
+never auto-approved.
 
-### Comando remoto (`command_not_found` e `command`)
+### Remote command (`command_not_found` and `command`)
 
-Se `/portal <comando>` retornar `command_not_found`, o comando não existe no host:
-avise e reenvie a tarefa como prompt natural com `send`. `/portal` sem conexão ativa pede
-para conectar primeiro. Em pergunta/permissão durante um comando já enviado (`source` =
-`turn`), responda e **não repita** o comando; use `send` se precisar do texto final. Em
-timeout de `command`, avise que ele pode ter sido executado e não repita.
+If `/portal <command>` returns `command_not_found`, the command does not exist on the host:
+warn and resend the task as a natural-language prompt with `send`. `/portal` with no active
+connection asks to connect first. On a question/permission during an already-sent command
+(`source` = `turn`), answer and **do not repeat** the command; use `send` if you need the
+final text. On a `command` timeout, warn that it may have been executed and do not repeat.
 
-### Outros erros comuns
+### Other common errors
 
-- `prompt_conflict`: o item da fila foi limpo; envie de novo **sem** `--retry`.
-- `session_not_found`: a sessão ativa não existe mais no host; rode `oc-portal off` e
-  selecione outra sessão.
-- `state_changed` / `not_connected`: `use`/`off` mudou o estado ou a fila durante o envio;
-  mostre o erro e peça nova conexão, sem regravar estado.
-- `invalid_state`: estado ativo inválido ou corrompido; mostre o erro e rode
-  `oc-portal off`; não execute a mensagem localmente.
-- `invalid_usage`: por exemplo, mensagem vazia, `--retry` sem item, flags incompatíveis ou
-  `--dir` não absoluto; corrija a chamada e tente de novo.
-- `remote_error`: erro do host (por exemplo, `idle` com `outcome=failed`/`interrupted` e
-  detalhe de erro, `finish:"error"` ou `outcome` inválido); mostre a mensagem sem inventar
-  resposta.
+- `prompt_conflict`: the queue item was cleared; send again **without** `--retry`.
+- `session_not_found`: the active session no longer exists on the host; run `oc-portal off`
+  and select another session.
+- `state_changed` / `not_connected`: `use`/`off` changed the state or queue during the send;
+  show the error and ask for a new connection, without rewriting state.
+- `invalid_state`: invalid or corrupted active state; show the error and run `oc-portal off`;
+  do not execute the message locally.
+- `invalid_usage`: for example, empty message, `--retry` with no item, incompatible flags,
+  or non-absolute `--dir`; fix the call and try again.
+- `remote_error`: host error (for example, `idle` with `outcome=failed`/`interrupted` and
+  error detail, `finish:"error"`, or invalid `outcome`); show the message without inventing
+  a response.
 
-### Paridade e `doctor`
+### Parity and `doctor`
 
-Se um comando ou skill local não existir no host, rode `oc-portal doctor <alias>` (ou com
-`--dir <caminho-absoluto-do-host>`). A comparação é por nome, segue symlinks locais e
-exclui `portal`; o texto informa a versão do host (`hostVersion`) e as lacunas nos dois
-sentidos. Scripts e dependências não são verificados. O exit é 0 mesmo com lacunas; a
-paridade é manual (instale os arquivos de destino no host). Verifique também os symlinks
-locais com `readlink -f ~/.config/opencode/skills/portal` e
+If a local command or skill does not exist on the host, run `oc-portal doctor <alias>` (or
+with `--dir <path>`). The comparison is by name, follows local symlinks,
+and excludes `portal`; the text reports the host version (`hostVersion`) and gaps in both
+directions. Scripts and dependencies are not checked. The exit code is 0 even with gaps;
+parity is manual (install the target files on the host). Also check the local symlinks with
+`readlink -f ~/.config/opencode/skills/portal` and
 `readlink -f ~/.config/opencode/commands/portal.md`.
 
-## Desenvolvimento
+## Development
 
-Requisitos: Python 3.10+ e somente biblioteca padrão — sem dependências externas.
-Cliente Linux; host Linux ou Windows.
+Requirements: Python 3.10+ and the standard library only — no external dependencies.
+Linux client; Linux or Windows host.
 
 ```bash
-# compila o script e os testes
+# compiles the script and tests
 python3 -m compileall bin/oc-portal tests
 
-# suíte completa (410 testes; ~2,5 min)
+# full suite (410 tests; ~2.5 min)
 python3 -m unittest discover -s tests
 
-# um arquivo de teste isolado
+# a single test file
 python3 -m unittest discover -s tests -p 'test_queue.py' -v
 ```
 
-Não é necessário instalar os symlinks para rodar os testes.
+There is no need to install the symlinks to run the tests.
 
-| Caminho | Conteúdo |
-|---------|----------|
-| `bin/oc-portal` | CLI e implementação (script Python único, biblioteca padrão) |
-| `skills/portal/SKILL.md` | Skill `portal` usada pelo agente no chat |
-| `commands/portal.md` | Comando `/portal` |
-| `tests/` | Suíte `unittest`, servidor HTTP mock e fixtures de caminhos do Windows |
-| `.github/workflows/tests.yml` | CI: `compileall` + `unittest` no Ubuntu com Python 3.10 |
-| `README.md` / `LICENSE` | Documentação e licença MIT |
+| Path | Contents |
+|------|----------|
+| `bin/oc-portal` | CLI and implementation (single Python script, standard library) |
+| `skills/portal/SKILL.md` | `portal` skill used by the agent in the chat |
+| `commands/portal.md` | `/portal` command |
+| `tests/` | `unittest` suite, mock HTTP server, and Windows path fixtures |
+| `.github/workflows/tests.yml` | CI: `compileall` + `unittest` on Ubuntu with Python 3.10 |
+| `README.md` / `README.pt-BR.md` / `LICENSE` | Documentation and MIT license |
 
-O CI roda em `push` para `main` e em `pull_request` para qualquer PR.
+CI runs on `push` to `main` and on `pull_request` for any PR.
 
-## Como contribuir
+## Contributing
 
-O guia completo está em [CONTRIBUTING.md](CONTRIBUTING.md); relatos privados de
-vulnerabilidade seguem o [SECURITY.md](SECURITY.md).
+The full guide is in [CONTRIBUTING.md](CONTRIBUTING.md); private vulnerability reports
+follow [SECURITY.md](SECURITY.md).
 
-O fluxo é: issue (com os templates) → branch a partir da `main` → PR focado → CI verde →
-revisão e merge. Antes de abrir o PR, rode `python3 -m compileall bin/oc-portal tests` e
-`python3 -m unittest discover -s tests`.
+The flow is: issue (with the templates) → branch from `main` → focused PR → green CI →
+review and merge. Before opening the PR, run `python3 -m compileall bin/oc-portal tests`
+and `python3 -m unittest discover -s tests`.
 
-- Nunca commite tokens, links de pareamento reais, `.env` ou logs com `Authorization`;
-  use valores dummy em exemplos e testes.
-- A documentação é em pt-BR; mudanças de comportamento atualizam o `README.md` e, quando
-  aplicável, `skills/portal/SKILL.md` e `commands/portal.md`.
+- Never commit tokens, real pairing links, `.env`, or logs with `Authorization`; use dummy
+  values in examples and tests.
+- Documentation is canonical in English with a pt-BR mirror (`README.pt-BR.md`,
+  `CONTRIBUTING.pt-BR.md`, `SECURITY.pt-BR.md`); issues, pull requests, and commit messages
+  may be in English or pt-BR; behavior changes update `README.md` and `README.pt-BR.md`
+  and, when applicable, `skills/portal/SKILL.md` and `commands/portal.md`.
 
 ## Smoke
 
-Checklist manual no host real (não roda no CI; use uma pasta temporária e uma sessão
-descartável, e nunca imprima tokens):
+Manual checklist on a real host (does not run in CI; use a temporary folder and a
+throwaway session, and never print tokens):
 
-- [ ] `oc-portal --version` sai 0; `oc-portal list --json` mostra a instância como
+- [ ] `oc-portal --version` exits 0; `oc-portal list --json` shows the instance as
       `online`.
-- [ ] `oc-portal sessions <alias> --json` lista as sessões-raiz do host, mais recentes
-      primeiro.
-- [ ] `oc-portal browse <alias> <caminho-absoluto-do-host>` lista somente diretórios,
-      incluindo caminho com espaços/outro drive/UNC no Windows; `..` volta ao pai.
-- [ ] Crie uma pasta temporária no host e rode
-      `oc-portal use <alias> --new-dir <caminho-temporário>`; confirme com
-      `oc-portal status --json` (exit 0 e sessão ativa).
-- [ ] `printf '%s' 'responda apenas: pong' | oc-portal send --json` devolve `.text`
-      igual a `pong`, verbatim; nenhum token aparece em stdout/stderr.
-- [ ] Provoque uma pergunta/permissão no host: `send`/`command` retorna `source` e o agente
-      mostra os detalhes; responda no chat com `answer`/`permit` (ou no host); `precheck`
-      → envio normal, `turn` → `send --retry`; `command` não é repetido após `turn`.
-- [ ] `/portal <comando> <args>` executa na sessão ativa; comando inexistente cai para
-      `send`; timeout avisa e não repete.
-- [ ] Com o modo ponte ativo, o agente remoto acessa uma pasta externa absoluta permitida
-      pelas permissões do host.
-- [ ] `oc-portal doctor <alias>` responde com a versão do host e as lacunas por nome,
-      sem incluir `portal`; exit 0.
-- [ ] `oc-portal off` remove estado e fila; `oc-portal status --json` sai 1; delete a
-      sessão de teste no host (interface ou API); confirme que nenhum token foi impresso
-      ou passado em `argv`.
+- [ ] `oc-portal sessions <alias> --json` lists the host's root sessions, most recent
+      first.
+- [ ] `oc-portal browse <alias> <path>` lists directories only,
+      including paths with spaces/another drive/UNC on Windows; `..` goes back to the
+      parent.
+- [ ] Create a temporary folder on the host and run
+      `oc-portal use <alias> --new-dir <path>`; confirm with
+      `oc-portal status --json` (exit 0 and active session).
+- [ ] `printf '%s' 'reply only: pong' | oc-portal send --json` returns `.text` equal
+      to `pong`, verbatim; no token appears on stdout/stderr.
+- [ ] Trigger a question/permission on the host: `send`/`command` returns `source` and the
+      agent shows the details; answer in the chat with `answer`/`permit` (or on the host);
+      `precheck` → normal send, `turn` → `send --retry`; `command` is not repeated after
+      `turn`.
+- [ ] `/portal <command> <args>` runs in the active session; a nonexistent command falls
+      back to `send`; a timeout warns and does not retry.
+- [ ] With bridge mode active, the remote agent accesses an allowed absolute external
+      folder per the host permissions.
+- [ ] `oc-portal doctor <alias>` responds with the host version and gaps by name, without
+      including `portal`; exit 0.
+- [ ] `oc-portal off` removes state and queue; `oc-portal status --json` exits 1; delete the
+      test session on the host (UI or API); confirm no token was printed or passed in
+      `argv`.
 
 ## Status
 
-Implementado na versão `0.1.0`: CLI completa (`list`, `pair`, `sessions`, `projects`,
-`browse`, `use`, `send`, `command`, `answer`, `permit`, `status`, `off`, `doctor`), skill
-`portal`, comando `/portal`, instalação por symlinks, testes unitários/integração com mock
-no CI (Ubuntu, Python 3.10+) e documentação de uso, segurança, limitações, troubleshooting
-e smoke.
+Implemented in version `0.1.0`: full CLI (`list`, `pair`, `sessions`, `projects`,
+`browse`, `use`, `send`, `command`, `answer`, `permit`, `status`, `off`, `doctor`),
+`portal` skill, `/portal` command, symlink installation, unit/integration tests with a
+mock in CI (Ubuntu, Python 3.10+), and usage, security, limitations, troubleshooting, and
+smoke documentation.
 
-## Licença
+## License
 
 [MIT](LICENSE) © 2026 Marcelo Silva

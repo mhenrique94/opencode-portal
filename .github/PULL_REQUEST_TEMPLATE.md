@@ -1,21 +1,21 @@
-## Resumo
+## Summary
 
-Descreva o que mudou e como revisar.
+Describe what changed and how to review.
 
-## Motivação
+## Motivation
 
-Issue relacionada (`Closes #...`) ou contexto da mudança.
+Related issue (`Closes #...`) or context for the change.
 
-## Como foi testado
+## How it was tested
 
 - [ ] `python3 -m compileall bin/oc-portal tests`
 - [ ] `python3 -m unittest discover -s tests`
-- [ ] Teste direcionado (informe o arquivo/comando):
+- [ ] Targeted test (specify file/command):
 
 ## Checklist
 
-- [ ] Sem tokens, links de pareamento, `.env` ou logs com `Authorization` no diff.
-- [ ] `README.md` atualizado se o comportamento ou uso mudou.
-- [ ] `skills/portal/SKILL.md` e/ou `commands/portal.md` atualizados se aplicável.
-- [ ] `git diff --check` sem erros.
-- [ ] CI verde.
+- [ ] No tokens, pairing links, `.env`, or logs with `Authorization` in the diff.
+- [ ] Updated both `README.md` and `README.pt-BR.md` if behavior or usage changed.
+- [ ] `skills/portal/SKILL.md` and/or `commands/portal.md` updated if applicable.
+- [ ] `git diff --check` has no errors.
+- [ ] CI is green.

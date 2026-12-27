@@ -3,109 +3,114 @@ name: portal
 description: >-
   Use when the user wants to connect this chat to another OpenCode instance, send
   messages to a remote session, run a remote slash command, list remote
-  sessions/projects/folders, or disconnect. Triggers: "conecte ao desktop", "conecte ao
-  <alias>", "portal", "modo remoto", "desconecte".
+  sessions/projects/folders, or disconnect. Triggers: "conecte ao desktop",
+  "conecte ao <alias>", "portal", "modo remoto", "desconecte", "connect to desktop",
+  "connect to <alias>", "remote mode", "disconnect".
 ---
 
-# Portal — ponte remota
+# Portal — remote bridge
 
-Esta skill conecta o chat atual a uma sessão aberta em outra instância do OpenCode. O
-host executa o trabalho; este chat apenas envia mensagens e mostra o texto final.
+This skill connects the current chat to a session open in another OpenCode instance.
+The host does the work; this chat only sends messages and shows the final text.
 
-## Conexão
+## Connection
 
-1. Rode `oc-portal list --json` e apresente uma tabela numerada com alias, hostname,
-   versão e status (online/offline/auth). Peça ao usuário para escolher uma instância.
-2. Rode `oc-portal sessions <alias> --json` e apresente as sessões-raiz, mais recentes
-   primeiro, com id, título, diretório e último uso. Inclua a opção de criar uma nova
-   sessão.
-3. Para uma nova sessão, mostre `oc-portal projects <alias> --json` (5 recentes) e a opção
-   "outra pasta". Navegue com `oc-portal browse <alias> <path> --json`, usando `parent`
-   para voltar (`..`), ou aceite um caminho absoluto digitado pelo usuário.
-4. Feche com `oc-portal use <alias> <sessionID>` ou
-   `oc-portal use <alias> --new-dir <path>`; use `--ask` quando o usuário quiser revisar
-   todas as permissões. Em retry de uma sessão nova, use
+1. Run `oc-portal list --json` and present a numbered table with alias, hostname,
+   version, and status (online/offline/auth). Ask the user to choose an instance.
+2. Run `oc-portal sessions <alias> --json` and present the root sessions, most recent
+   first, with id, title, directory, and last use. Include the option to create a new
+   session.
+3. For a new session, show `oc-portal projects <alias> --json` (5 recent) and the
+   "other folder" option. Navigate with `oc-portal browse <alias> <path> --json`, using
+   `parent` to go back (`..`), or accept an absolute path typed by the user.
+4. Finish with `oc-portal use <alias> <sessionID>` or
+   `oc-portal use <alias> --new-dir <path>`; use `--ask` when the user wants to review
+   every permission. When retrying a new session, use
    `oc-portal use <alias> --new-dir <path> --retry`.
-5. Ao parear, mostre a URL/hostname escolhidos e peça confirmação antes de usar o token.
-   Nunca imprima o token.
+5. When pairing, show the chosen URL/hostname and ask for confirmation before using the
+   token. Never print the token.
 
-## Modo ponte
+## Bridge mode
 
-- A cada mensagem comum do usuário, rode `oc-portal send --json`, com o texto por
-  arquivo temporário ou `stdin`; nunca passe o texto em `argv`.
-- Exiba apenas o campo `.text`, verbatim, sem prefixo, resumo ou comentário local.
-- O único feedback local permitido é `processando…` e, se já houver envio em voo no
-  mesmo chat, `na fila…`.
-- Não use ferramentas locais para executar o trabalho remoto.
-- Com `--ask`, avise que as permissões serão reportadas para decisão.
+- For each regular user message, run `oc-portal send --json`, with the text via a
+  temporary file or `stdin`; never pass the text in `argv`.
+- Show only the `.text` field, verbatim, with no prefix, summary, or local comment.
+- The only allowed local feedback is `processando…` and, if there is already a send in
+  flight in the same chat, `na fila…`.
+- Do not use local tools to perform remote work.
+- With `--ask`, warn that permissions will be reported for a decision.
 
-## Comandos remotos
+## Remote commands
 
-- `/portal <nome> <args>` vira `oc-portal command <nome> <args> --json`.
-- Se o host responder `command_not_found`, avise que o comando não existe lá e reenvie a
-  tarefa como prompt natural via `send`.
-- Comandos com barra digitados sem `/portal` continuam locais (por exemplo, `/implement`).
+- `/portal <name> <args>` becomes `oc-portal command <name> <args> --json`.
+- If the host responds `command_not_found`, warn that the command does not exist there
+  and resend the task as a natural-language prompt via `send`.
+- Slash commands typed without `/portal` remain local (for example, `/implement`).
 
-## Formulário/permissão
+## Forms/permissions
 
-- Em `question`, renderize o formulário de forma guiada: título/descrição, opções com
-  labels, seleção única ou múltipla, `required`, `options`/`custom`, `when`/`hidden` e
-  default.
-- Pergunte ao usuário e monte a resposta com as chaves/valores exatos. Se a decisão for
-  no chat, rode `oc-portal answer <formID> --session <id>` com o JSON por `stdin`.
-- Em `permission_required`, mostre ação e recursos. Se o usuário decidir no chat, rode
-  `oc-portal permit <requestID> --decision once|always|reject`.
-- Permissões `required` e pedidos negados nunca são auto-aprovados, mesmo com
-  `auto:true`; eles sempre exigem decisão explícita.
-- Nunca responda nem decida sozinho. Use `error.source`: `precheck` → responda e envie
-  normalmente; `turn` → `send --retry`. Para `command`, não repita se ele já foi enviado.
-- `external` mostra a URL e instrui o usuário a resolver no host.
+- On `question`, render the form in a guided way: title/description, options with
+  labels, single or multiple selection, `required`, `options`/`custom`, `when`/`hidden`,
+  and default.
+- Ask the user and assemble the answer with the exact keys/values. If the decision is
+  made in the chat, run `oc-portal answer <formID> --session <id>` with the JSON over
+  `stdin`.
+- On `permission_required`, show the action and resources. If the user decides in the
+  chat, run `oc-portal permit <requestID> --decision once|always|reject`.
+- `required` permissions and denied requests are never auto-approved, even with
+  `auto:true`; they always require an explicit decision.
+- Never answer or decide on your own. Use `error.source`: `precheck` → answer and send
+  normally; `turn` → `send --retry`. For `command`, do not repeat it if it was already
+  sent.
+- `external` shows the URL and instructs the user to resolve it on the host.
 
-## Desconexão
+## Disconnect
 
-- "desconecte" ou "sair do modo remoto" → rode `oc-portal off` e confirme.
-- `off` funciona mesmo com `send` em andamento e limpa a fila local.
+- "desconecte" or "leave remote mode" → run `oc-portal off` and confirm.
+- `off` works even with a `send` in progress and clears the local queue.
 
-## Playbook de erros
+## Error playbook
 
-- `offline`/`timeout`: estado e fila preservados; repetir com `send --retry`.
-- `unauthorized`: oferecer novo `pair`; não apagar o token.
-- `session_not_found`: `off` e pedir nova sessão.
-- `state_changed`: a sessão ou a fila mudou (provavelmente `use`/`off`); mostrar e pedir
-  nova conexão, sem regravar estado.
-- `busy`: não reenviar; pedir para aguardar ou escolher outra sessão.
-- `prompt_conflict`: o item foi limpo; enviar de novo sem `--retry`.
-- `invalid_state`: mostrar o erro e instruir `off`; não executar localmente.
-- `invalid_usage`: `--retry` sem item ou mensagem vazia; explicar e pedir novo envio.
-- `question`: mostrar o formulário guiado; o usuário decide no chat (`answer`) ou no
-  host; `precheck` → envio normal; `turn` → `send --retry`; nunca responder sozinho.
-- `permission_required`: mostrar ação/recurso; o usuário decide no chat (`permit`) ou no
-  host; `precheck` → envio normal; `turn` → `send --retry`; nunca decidir sozinho.
-- `no_response`: reportar; não inventar resposta.
-- `command_not_found`: fallback para prompt natural.
-- `command` com timeout: avisar que o comando pode ter sido executado; não repetir
-  automaticamente.
-- `command` com `question`/`permission_required`: se `source` for `precheck`, execute o
-  comando depois da resposta; se for `turn`, não repita; se necessário, continue com
-  `send` em prompt natural.
-- Qualquer outro erro: mostrar `error.message` e não executar a tarefa localmente.
+- `offline`/`timeout`: state and queue preserved; retry with `send --retry`.
+- `unauthorized`: offer a new `pair`; do not delete the token.
+- `session_not_found`: `off` and ask for a new session.
+- `state_changed`: the session or queue changed (probably `use`/`off`); show it and ask
+  for a new connection, without rewriting state.
+- `busy`: do not resend; ask to wait or choose another session.
+- `prompt_conflict`: the item was cleared; send again without `--retry`.
+- `invalid_state`: show the error and instruct `off`; do not execute locally.
+- `invalid_usage`: `--retry` with no item or empty message; explain and ask for a new
+  send.
+- `question`: show the guided form; the user decides in the chat (`answer`) or on the
+  host; `precheck` → normal send; `turn` → `send --retry`; never answer on your own.
+- `permission_required`: show action/resource; the user decides in the chat (`permit`)
+  or on the host; `precheck` → normal send; `turn` → `send --retry`; never decide on your
+  own.
+- `no_response`: report it; do not invent a response.
+- `command_not_found`: fall back to a natural-language prompt.
+- `command` with timeout: warn that the command may have been executed; do not retry
+  automatically.
+- `command` with `question`/`permission_required`: if `source` is `precheck`, run the
+  command after the answer; if it is `turn`, do not repeat it; if needed, continue with
+  `send` as a natural-language prompt.
+- Any other error: show `error.message` and do not execute the task locally.
 
-## Tarefas longas
+## Long-running tasks
 
-- Rode `send` em background do harness e reporte o `.text` ao concluir; avise antes que a
-  tarefa remota foi iniciada.
-- Se já houver envio em voo, a mensagem entra na fila local; o harness pode rodar o
-  segundo `send` em background.
+- Run `send` in the harness background and report `.text` when it completes; warn before
+  the remote task is started.
+- If a send is already in flight, the message enters the local queue; the harness can run
+  the second `send` in the background.
 
-## Segurança
+## Security
 
-- Nunca imprima o token, nunca use `cat` no arquivo de token e nunca passe o token em
-  `argv` (incluindo `--url`).
-- O link de pareamento é uma credencial de uso único: gere na hora e não reutilize.
-- Links e tokens entram por `stdin`; o token fica em arquivo com modo `0600`.
+- Never print the token, never use `cat` on the token file, and never pass the token in
+  `argv` (including `--url`).
+- The pairing link is a single-use credential: generate it on the spot and do not reuse it.
+- Links and tokens enter via `stdin`; the token is stored in a file with mode `0600`.
 
-## Paridade
+## Parity
 
-- Rode `oc-portal doctor <alias> --json` quando um comando falhar ou quando o usuário
-  perguntar o que falta no host.
-- A comparação é por nome de comando/skill; dependências e scripts não são verificados.
+- Run `oc-portal doctor <alias> --json` when a command fails or when the user asks what is
+  missing on the host.
+- The comparison is by command/skill name; dependencies and scripts are not checked.
