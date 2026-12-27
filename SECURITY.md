@@ -6,10 +6,11 @@ Correções de segurança são aplicadas na linha `0.1.x` (versão atual do proj
 
 ## Como relatar uma vulnerabilidade
 
-Use o relato privado do GitHub: no repositório, acesse **Security → Report a
-vulnerability** (GitHub Security Advisories / Private Vulnerability Reporting). Se a
-opção não estiver disponível, abra uma issue **sem detalhes sensíveis** pedindo um canal
-privado.
+Use o relato privado do GitHub (Private Vulnerability Reporting): com o repositório
+público, acesse **Security → Report a vulnerability** (GitHub Security Advisories). O
+canal fica disponível após a publicação do repositório e a habilitação do Private
+Vulnerability Reporting; enquanto isso, se precisar relatar algo, abra uma issue **sem
+detalhes sensíveis** pedindo um canal privado.
 
 Não abra issue pública com detalhes de uma vulnerabilidade explorável.
 

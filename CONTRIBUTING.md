@@ -29,8 +29,8 @@ python3 -m unittest discover -s tests
 python3 -m unittest discover -s tests -p 'test_queue.py' -v
 ```
 
-O CI (`.github/workflows/tests.yml`) roda `compileall` e a suíte completa no Ubuntu com
-Python 3.10 em `push` para `main` e em `pull_request`.
+O CI (`.github/workflows/tests.yml`) roda `python3 -m compileall bin/oc-portal` e a
+suíte completa no Ubuntu com Python 3.10 em `push` para `main` e em `pull_request`.
 
 ## Padrões do projeto
 
