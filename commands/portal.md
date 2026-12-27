@@ -1,11 +1,11 @@
 ---
-description: Executa um comando na sessão remota conectada via portal
+description: Runs a command in the remote session connected via portal
 ---
 
-Carregue a skill `portal` e siga o processo dela.
+Load the `portal` skill and follow its process.
 
-O usuário invocou `/portal` com: $ARGUMENTS
+The user invoked `/portal` with: $ARGUMENTS
 
-Se não houver conexão ativa, explique e ofereça conectar. Caso contrário, trate o
-primeiro token como o nome do comando remoto e o restante como argumentos; execute com
-`oc-portal command` e responda apenas com o texto final.
+If there is no active connection, explain and offer to connect. Otherwise, treat the
+first token as the remote command name and the rest as arguments; execute it with
+`oc-portal command` and respond only with the final text.

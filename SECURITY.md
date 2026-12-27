@@ -1,40 +1,41 @@
-# Política de Segurança
+# Security Policy
 
-## Versões suportadas
+**English** | [Português (pt-BR)](SECURITY.pt-BR.md)
 
-Correções de segurança são aplicadas na linha `0.1.x` (versão atual do projeto).
+## Supported versions
 
-## Como relatar uma vulnerabilidade
+Security fixes are applied to the `0.1.x` line (the project's current version).
 
-Use o relato privado do GitHub (Private Vulnerability Reporting): com o repositório
-público, acesse **Security → Report a vulnerability** (GitHub Security Advisories). O
-canal fica disponível após a publicação do repositório e a habilitação do Private
-Vulnerability Reporting; enquanto isso, se precisar relatar algo, abra uma issue **sem
-detalhes sensíveis** pedindo um canal privado.
+## How to report a vulnerability
 
-Não abra issue pública com detalhes de uma vulnerabilidade explorável.
+Use GitHub Private Vulnerability Reporting: with the repository public, go to
+**Security → Report a vulnerability** (GitHub Security Advisories). The channel becomes
+available after the repository is published and Private Vulnerability Reporting is
+enabled; meanwhile, if you need to report something, open an issue **without sensitive
+details** asking for a private channel.
 
-### O que nunca incluir
+Do not open a public issue with details of an exploitable vulnerability.
 
-- Token de pareamento ou token de acesso ao host.
-- Link de pareamento (inclusive o texto do QR code) ou cabeçalho `Authorization`.
-- Conteúdo de arquivos de token (`~/.local/share/opencode/remote/<alias>.token`) ou de
-  `.env`.
+### What never to include
 
-Se uma credencial vazar, considere-a comprometida e rotacione-a o quanto antes:
-`oc-portal pair <alias> --url <url>` recebe o token novo pelo `stdin` (nunca em
-argumento ou URL) e, após confirmar que `/api/info` responde 200, remova o arquivo
-antigo.
+- Pairing token or host access token.
+- Pairing link (including the QR code text) or `Authorization` header.
+- Contents of token files (`~/.local/share/opencode/remote/<alias>.token`) or `.env`.
 
-### O que incluir no relato
+If a credential leaks, consider it compromised and rotate it as soon as possible:
+`oc-portal pair <alias> --url <url>` receives the new token over `stdin` (never in an
+argument or URL), and after confirming that `/api/info` responds 200, remove the old
+file.
 
-- Versão do `oc-portal` (`oc-portal --version`).
-- Versão do OpenCode no host (quando relevante para o problema).
-- Sistema operacional do cliente e do host.
-- Passos para reproduzir, comportamento esperado e impacto.
-- Logs **redigidos**, sem tokens, links de pareamento ou cabeçalhos de autenticação.
+### What to include in the report
 
-## Expectativa de resposta
+- `oc-portal` version (`oc-portal --version`).
+- OpenCode version on the host (when relevant to the problem).
+- Client and host operating systems.
+- Steps to reproduce, expected behavior, and impact.
+- **Redacted** logs, without tokens, pairing links, or authentication headers.
 
-O suporte é best-effort, sem prazo garantido. Obrigado por relatar de forma privada e
-ajudar a manter o Portal seguro.
+## Response expectation
+
+Support is best-effort, with no guaranteed timeline. Thank you for reporting privately
+and helping keep Portal secure.

@@ -1,25 +1,25 @@
 ---
-name: Sugestão de melhoria
-about: Propor uma mudança ou nova capacidade
+name: Feature request
+about: Propose a change or new capability
 title: ''
 labels: ''
 assignees: ''
 ---
 
-## Problema ou necessidade
+## Problem or need
 
-Qual limitação ou situação motivou a sugestão?
+What limitation or situation motivated the suggestion?
 
-## Proposta
+## Proposal
 
-Descreva a mudança ou capacidade desejada e o comportamento esperado.
+Describe the desired change or capability and the expected behavior.
 
-## Alternativas consideradas
+## Alternatives considered
 
-O que mais foi avaliado e por que não deve ser usado?
+What else was evaluated and why should it not be used?
 
-## Impacto em compatibilidade e segurança
+## Compatibility and security impact
 
-- Afeta algum comando, flag ou formato de saída existente?
-- Afeta o host, o contrato da API, tokens ou o modelo de segurança?
-- Exige atualização do README, da skill `portal` ou do comando `/portal`?
+- Does it affect any existing command, flag, or output format?
+- Does it affect the host, the API contract, tokens, or the security model?
+- Does it require updating the README, the `portal` skill, or the `/portal` command?

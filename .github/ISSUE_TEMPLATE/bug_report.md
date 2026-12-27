@@ -1,44 +1,44 @@
 ---
 name: Bug
-about: Relatar um problema reproduzível
+about: Report a reproducible problem
 title: ''
 labels: ''
 assignees: ''
 ---
 
-## Ambiente
+## Environment
 
-- Sistema operacional do cliente:
-- Sistema operacional do host (Linux/Windows):
-- Versão do Python:
-- Versão do `oc-portal` (`oc-portal --version`):
-- Versão do OpenCode no host:
-- Alias/instância (sem token ou URL sensível):
+- Client operating system:
+- Host operating system (Linux/Windows):
+- Python version:
+- `oc-portal` version (`oc-portal --version`):
+- OpenCode version on the host:
+- Alias/instance (without token or sensitive URL):
 
-## Passos para reproduzir
+## Steps to reproduce
 
 1.
 2.
 3.
 
-## Comportamento esperado
+## Expected behavior
 
-Descreva o que deveria acontecer.
+Describe what should happen.
 
-## Comportamento observado
+## Observed behavior
 
-Descreva o que aconteceu, incluindo a mensagem de erro e o exit code, se houver.
+Describe what happened, including the error message and exit code, if any.
 
-## Logs redigidos
+## Redacted logs
 
-Cole apenas trechos relevantes, sem tokens, links de pareamento, cabeçalho
-`Authorization` ou caminhos pessoais.
+Paste only relevant excerpts, without tokens, pairing links, `Authorization` header, or
+personal paths.
 
 ```text
-(cole aqui)
+(paste here)
 ```
 
 ## Checklist
 
-- [ ] Removi tokens, links de pareamento e credenciais de tudo o que colei acima.
-- [ ] Verifiquei se já existe uma issue aberta com o mesmo problema.
+- [ ] I have removed tokens, pairing links, and credentials from everything pasted above.
+- [ ] I checked whether an issue with the same problem is already open.
