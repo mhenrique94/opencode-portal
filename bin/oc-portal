@@ -2,6 +2,9 @@
 """Portal — ponte remota entre instâncias OpenCode."""
 
 import base64
+import datetime
+import fcntl
+import http.client
 import ipaddress
 import json
 import os
@@ -9,15 +12,28 @@ import re
 import stat
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
 VERSION = "0.1.0"
 
-USAGE = "uso: oc-portal [--version]"
+USAGE = """uso: oc-portal <comando> [--json]
+comandos: list, pair, sessions, projects, browse"""
+
+LIST_CONNECT_TIMEOUT = 2
+LIST_TOTAL_TIMEOUT = 4
+_PAIR_USAGE = "uso: oc-portal pair <alias> [--url <url>]"
+_LIST_USAGE = "uso: oc-portal list [--json]"
+_SESSIONS_USAGE = "uso: oc-portal sessions <alias> [--limit N] [--json]"
+_PROJECTS_USAGE = "uso: oc-portal projects <alias> [--json]"
+_BROWSE_USAGE = "uso: oc-portal browse <alias> [path] [--json]"
+_SESSIONS_DEFAULT_LIMIT = 20
+_SESSIONS_MAX_LIMIT = 100
 
 _ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SESSION_ID_RE = re.compile(r"^ses[A-Za-z0-9_-]+$")
@@ -54,9 +70,39 @@ class PortalError(Exception):
         self.status = status
 
 
+_EXIT_CODES = {
+    "invalid_usage": 2,
+    "missing_dependency": 2,
+    "not_connected": 2,
+    "state_changed": 2,
+    "unknown_alias": 2,
+    "invalid_url": 2,
+    "invalid_state": 2,
+    "invalid_answer": 2,
+    "offline": 3,
+    "unauthorized": 3,
+    "session_not_found": 4,
+    "command_not_found": 4,
+    "busy": 4,
+    "question": 4,
+    "permission_required": 4,
+    "prompt_conflict": 4,
+    "no_response": 4,
+    "remote_error": 4,
+    "internal_error": 4,
+    "timeout": 5,
+}
+
+
 def _require_text(value, field):
     if not isinstance(value, str) or not value:
         raise PortalError("invalid_usage", f"{field} inválido.")
+    return value
+
+
+def _validate_token(value, kind="invalid_usage", message="token inválido.", status=None):
+    if not isinstance(value, str) or not value or "\r" in value or "\n" in value:
+        raise PortalError(kind, message, status)
     return value
 
 
@@ -478,6 +524,32 @@ def _load_json(path, default, error_message):
         raise PortalError("invalid_state", error_message) from None
 
 
+@contextmanager
+def _registry_lock():
+    directory = _ensure_data_dir()
+    path = directory / ".registry.lock"
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        raise PortalError(
+            "invalid_state", "não foi possível abrir o lock do registro."
+        ) from None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            raise PortalError(
+                "invalid_state", "não foi possível bloquear o registro."
+            ) from None
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
 def registry_load():
     data = _load_json(
         _data_dir() / "instances.json",
@@ -507,11 +579,12 @@ def registry_upsert(alias, entry):
     validate_alias(alias)
     if not isinstance(entry, dict):
         raise PortalError("invalid_usage", "entrada do registro inválida.")
-    registry = registry_load()
-    record = dict(entry)
-    record["alias"] = alias
-    registry[alias] = record
-    _atomic_write_json(_data_dir() / "instances.json", registry)
+    with _registry_lock():
+        registry = registry_load()
+        record = dict(entry)
+        record["alias"] = alias
+        registry[alias] = record
+        _atomic_write_json(_data_dir() / "instances.json", registry)
 
 
 def registry_token_file(alias):
@@ -659,35 +732,7 @@ def gen_message_id():
     return "msg_" + uuid.uuid4().hex
 
 
-def http_request(method, path, body=None, *, base_url, alias, timeout=30):
-    if not isinstance(method, str):
-        raise PortalError("invalid_usage", "método HTTP inválido.")
-    method = method.upper()
-    if method not in ("GET", "POST"):
-        raise PortalError("invalid_usage", "método HTTP não suportado.")
-    if not isinstance(path, str) or not path.startswith("/"):
-        raise PortalError("invalid_usage", "rota HTTP deve começar com '/'.")
-    if not isinstance(base_url, str) or not base_url:
-        raise PortalError("invalid_usage", "URL base ausente.")
-    if body is not None and not isinstance(body, (bytes, bytearray)):
-        raise PortalError("invalid_usage", "corpo HTTP deve ser bytes.")
-    if not isinstance(timeout, (int, float)) or timeout <= 0:
-        raise PortalError("invalid_usage", "timeout HTTP inválido.")
-
-    token = token_read(alias)
-    credentials = f"opencode:{token}".encode("utf-8")
-    headers = {
-        "Authorization": "Basic " + base64.b64encode(credentials).decode("ascii"),
-        "Accept": "application/json",
-    }
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(
-        base_url.rstrip("/") + path,
-        data=body,
-        headers=headers,
-        method=method,
-    )
+def _open_request(request, timeout):
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, response.read()
@@ -702,9 +747,57 @@ def http_request(method, path, body=None, *, base_url, alias, timeout=30):
         raise
 
 
-def http_get(path, *, base_url, alias, timeout=30):
+def http_request(method, path, body=None, *, base_url, alias, timeout=30, token=None):
+    if not isinstance(method, str):
+        raise PortalError("invalid_usage", "método HTTP inválido.")
+    method = method.upper()
+    if method not in ("GET", "POST"):
+        raise PortalError("invalid_usage", "método HTTP não suportado.")
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise PortalError("invalid_usage", "rota HTTP deve começar com '/'.")
+    if not isinstance(base_url, str) or not base_url:
+        raise PortalError("invalid_usage", "URL base ausente.")
+    if body is not None and not isinstance(body, (bytes, bytearray)):
+        raise PortalError("invalid_usage", "corpo HTTP deve ser bytes.")
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise PortalError("invalid_usage", "timeout HTTP inválido.")
+    if token is None:
+        token = token_read(alias)
+    else:
+        token = _validate_token(token)
+
+    credentials = f"opencode:{token}".encode("utf-8")
+    headers = {
+        "Authorization": "Basic " + base64.b64encode(credentials).decode("ascii"),
+        "Accept": "application/json",
+    }
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        base_url.rstrip("/") + path,
+        data=body,
+        headers=headers,
+        method=method,
+    )
+    return _open_request(request, timeout)
+
+
+def _http_get_without_auth(url, timeout=10):
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json"}, method="GET"
+    )
+    return _open_request(request, timeout)
+
+
+def http_get(path, *, base_url, alias, timeout=30, token=None):
     return http_request(
-        "GET", path, None, base_url=base_url, alias=alias, timeout=timeout
+        "GET",
+        path,
+        None,
+        base_url=base_url,
+        alias=alias,
+        timeout=timeout,
+        token=token,
     )
 
 
@@ -734,13 +827,679 @@ def decode_json_response(status, body):
         ) from None
 
 
+def _now_iso():
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _warn_private_http(url):
+    if urlsplit(url).scheme.lower() == "http":
+        print(
+            "aviso: usando http:// sem TLS; aceitável apenas em loopback ou rede privada.",
+            file=sys.stderr,
+        )
+
+
+def _run_with_deadline(func, timeout):
+    result = {}
+
+    def worker():
+        try:
+            result["value"] = func()
+        except Exception as error:
+            result["error"] = error
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        raise TimeoutError("deadline excedido")
+    if "error" in result:
+        raise result["error"]
+    return result["value"]
+
+
+def _raise_for_http_error(status, path):
+    if status in (401, 403):
+        raise PortalError(
+            "unauthorized",
+            f"token recusado pelo host (HTTP {status}); refaça o pareamento.",
+            status,
+        )
+    route = path.split("?", 1)[0]
+    raise PortalError(
+        "remote_error", f"host respondeu HTTP {status} em {route}.", status
+    )
+
+
+def _request_info(base_url, alias, token=None, timeout=LIST_CONNECT_TIMEOUT):
+    status, body = http_get(
+        "/api/info",
+        base_url=base_url,
+        alias=alias,
+        timeout=timeout,
+        token=token,
+    )
+    if status in (401, 403) or not 200 <= status < 300:
+        _raise_for_http_error(status, "/api/info")
+    info = decode_json_response(status, body)
+    if not isinstance(info, dict):
+        raise PortalError(
+            "remote_error",
+            f"resposta inválida de /api/info (HTTP {status}).",
+            status,
+        )
+    return info
+
+
+def _best_effort_info(base_url, alias):
+    try:
+        return _request_info(base_url, alias)
+    except (
+        PortalError,
+        TimeoutError,
+        urllib.error.URLError,
+        http.client.HTTPException,
+        OSError,
+    ):
+        return None
+
+
+def _pair_token(body, status):
+    payload = decode_json_response(status, body)
+    token = payload.get("token") if isinstance(payload, dict) else None
+    return _validate_token(
+        token,
+        "remote_error",
+        "resposta de pareamento sem token válido.",
+        status,
+    )
+
+
+def _redeem_code(base_url, code):
+    target = base_url.rstrip("/") + "/auth/connect/" + quote(code, safe="")
+    return _http_get_without_auth(target, timeout=10)
+
+
+def _pair_failure_error(failures):
+    if not failures:
+        return PortalError(
+            "remote_error", "não foi possível redimir o código de pareamento."
+        )
+    http_failures = [
+        (kind, status) for kind, status in failures if kind != "offline"
+    ]
+    if not http_failures:
+        return PortalError(
+            "offline",
+            "não foi possível conectar a nenhuma URL do link de pareamento.",
+        )
+    if all(kind == "unauthorized" for kind, _ in http_failures):
+        status = next(status for _, status in http_failures if status is not None)
+        return PortalError(
+            "unauthorized",
+            "o código de pareamento foi recusado pelo host (HTTP 401/403).",
+            status,
+        )
+    status = next(
+        (
+            status
+            for kind, status in http_failures
+            if kind == "remote_error" and status is not None
+        ),
+        None,
+    )
+    return PortalError(
+        "remote_error",
+        "não foi possível redimir o código de pareamento no host.",
+        status,
+    )
+
+
+def _store_pair(alias, url, info):
+    hostname = info.get("hostname") if info else None
+    version = info.get("version") if info else None
+    entry = {
+        "alias": alias,
+        "url": url,
+        "token": f"{alias}.token",
+        "hostname": hostname if isinstance(hostname, str) else None,
+        "version": version if isinstance(version, str) else None,
+        "pairedAt": _now_iso(),
+    }
+    registry_upsert(alias, entry)
+    _warn_private_http(url)
+    return entry
+
+
+def pair_link(alias, text):
+    validate_alias(alias)
+    payload = parse_pair_input(text)
+    registry_load()
+    failures = []
+    chosen = None
+    token = None
+    for url in payload["urls"]:
+        try:
+            status, body = _redeem_code(url, payload["code"])
+        except TimeoutError:
+            failures.append(("offline", None))
+            continue
+        except (urllib.error.URLError, http.client.HTTPException, OSError):
+            failures.append(("offline", None))
+            continue
+        if status == 200:
+            token = _pair_token(body, status)
+            chosen = url
+            break
+        kind = "unauthorized" if status in (401, 403) else "remote_error"
+        failures.append((kind, status))
+    if token is None:
+        raise _pair_failure_error(failures)
+
+    token_write(alias, token)
+    info = _best_effort_info(chosen, alias)
+    return _store_pair(alias, chosen, info)
+
+
+def _read_token_text(text):
+    if not isinstance(text, str):
+        raise PortalError("invalid_usage", "token inválido.")
+    value = text.rstrip("\r\n")
+    if not value:
+        raise PortalError("invalid_usage", "token vazio; envie o token pelo stdin.")
+    return _validate_token(
+        value, message="token deve ocupar uma única linha."
+    )
+
+
+def pair_url(alias, url, token_text):
+    validate_alias(alias)
+    normalized = normalize_url(url)
+    token = _read_token_text(token_text)
+    registry_load()
+    try:
+        info = _request_info(normalized, alias, token)
+    except TimeoutError:
+        raise PortalError(
+            "timeout", "timeout ao validar o token no host."
+        ) from None
+    except http.client.HTTPException:
+        raise PortalError(
+            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
+        ) from None
+    except urllib.error.URLError:
+        raise PortalError(
+            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
+        ) from None
+    except OSError:
+        raise PortalError(
+            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
+        ) from None
+    except ValueError:
+        raise PortalError("invalid_url", "URL inválida para conexão.") from None
+
+    token_write(alias, token)
+    return _store_pair(alias, normalized, info)
+
+
+def list_instances():
+    registry = registry_load()
+    instances = []
+    for alias in sorted(registry):
+        entry = registry[alias]
+        url = entry.get("url")
+        hostname = entry.get("hostname")
+        version = entry.get("version")
+        item = {
+            "alias": alias,
+            "url": url if isinstance(url, str) else "",
+            "hostname": hostname if isinstance(hostname, str) else None,
+            "version": version if isinstance(version, str) else None,
+            "status": "offline",
+        }
+        if not item["url"]:
+            item["error"] = "URL ausente no registro."
+            instances.append(item)
+            continue
+        try:
+            info = _run_with_deadline(
+                lambda url=item["url"], name=alias: _request_info(url, name),
+                LIST_TOTAL_TIMEOUT,
+            )
+        except PortalError as error:
+            item["status"] = (
+                "auth" if error.kind in ("unauthorized", "invalid_state") else "offline"
+            )
+            item["error"] = error.message
+        except TimeoutError:
+            item["status"] = "offline"
+            item["error"] = "timeout ao consultar o host."
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+        ):
+            item["status"] = "offline"
+            item["error"] = "não foi possível conectar ao host."
+        else:
+            item["status"] = "online"
+            peer_hostname = info.get("hostname")
+            peer_version = info.get("version")
+            if isinstance(peer_hostname, str):
+                item["hostname"] = peer_hostname
+            if isinstance(peer_version, str):
+                item["version"] = peer_version
+        instances.append(item)
+    return instances
+
+
+def _print_list(instances, json_mode):
+    if json_mode:
+        print(json.dumps({"ok": True, "instances": instances}, ensure_ascii=False))
+        return
+    if not instances:
+        print("nenhuma instância pareada; use `oc-portal pair <alias>`.")
+        return
+    for item in instances:
+        hostname = item["hostname"] or "-"
+        version = item["version"] or "-"
+        print(
+            f"{item['alias']}  {item['status']}  {hostname}  {version}  {item['url']}"
+        )
+        if item.get("error"):
+            print(f"  {item['error']}", file=sys.stderr)
+
+
+def _print_pair(entry, json_mode):
+    if json_mode:
+        payload = {
+            "ok": True,
+            "alias": entry["alias"],
+            "url": entry["url"],
+            "hostname": entry["hostname"],
+            "version": entry["version"],
+            "pairedAt": entry["pairedAt"],
+        }
+        print(json.dumps(payload, ensure_ascii=False))
+        return
+    hostname = entry["hostname"] or "host não respondeu"
+    if entry["version"]:
+        hostname = f"{hostname} ({entry['version']})"
+    print(f"pareado com {entry['alias']} — {hostname}")
+    print(f"url: {entry['url']}")
+    print("credencial gravada com 0600.")
+
+
+def _instance_url(alias):
+    entry = registry_get(alias)
+    url = entry.get("url")
+    if not isinstance(url, str) or not url:
+        raise PortalError(
+            "invalid_state", f"URL ausente no registro de `{alias}`; refaça o pareamento."
+        )
+    return url
+
+
+def _remote_json(alias, path):
+    url = _instance_url(alias)
+    try:
+        status, body = http_get(path, base_url=url, alias=alias)
+    except TimeoutError:
+        raise PortalError("timeout", "timeout ao consultar o host.") from None
+    except ValueError:
+        raise PortalError(
+            "invalid_state", f"URL inválida no registro de `{alias}`; refaça o pareamento."
+        ) from None
+    except (urllib.error.URLError, http.client.HTTPException, OSError):
+        raise PortalError(
+            "offline", "não foi possível conectar ao host; verifique a URL/túnel."
+        ) from None
+    if status in (401, 403) or not 200 <= status < 300:
+        _raise_for_http_error(status, path)
+    return decode_json_response(status, body)
+
+
+def _format_millis(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "-"
+    try:
+        moment = datetime.datetime.fromtimestamp(
+            value / 1000, datetime.timezone.utc
+        )
+    except (OSError, OverflowError, ValueError):
+        return "-"
+    return moment.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _nested_dict(value, key):
+    nested = value.get(key) if isinstance(value, dict) else None
+    return nested if isinstance(nested, dict) else {}
+
+
+def sessions_for(alias, limit=_SESSIONS_DEFAULT_LIMIT):
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise PortalError("invalid_usage", "limit deve ser um inteiro.")
+    limit = max(1, min(_SESSIONS_MAX_LIMIT, limit))
+    query = urlencode(
+        {
+            "parentID": "null",
+            "archived": "false",
+            "order": "desc",
+            "limit": limit,
+        }
+    )
+    payload = _remote_json(alias, f"/api/session?{query}")
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        raise PortalError("remote_error", "resposta inválida de /api/session.")
+    sessions = []
+    for item in data:
+        if not isinstance(item, dict):
+            raise PortalError("remote_error", "resposta inválida de /api/session.")
+        title = item.get("title")
+        times = _nested_dict(item, "time")
+        created = times.get("created")
+        updated = times.get("updated")
+        project_id = item.get("projectID")
+        has_updated = isinstance(updated, (int, float)) and not isinstance(
+            updated, bool
+        )
+        sessions.append(
+            {
+                "id": item.get("id") if isinstance(item.get("id"), str) else "",
+                "title": title if isinstance(title, str) else None,
+                "directory": _nested_dict(item, "location").get("directory") or "",
+                "created": created if isinstance(created, (int, float)) else 0,
+                "updated": updated if has_updated else None,
+                "projectID": project_id if isinstance(project_id, str) else "",
+            }
+        )
+    return sessions
+
+
+def _print_sessions(sessions, json_mode):
+    if json_mode:
+        print(json.dumps({"ok": True, "sessions": sessions}, ensure_ascii=False))
+        return
+    if not sessions:
+        print("nenhuma sessão encontrada no host.")
+        return
+    for session in sessions:
+        title = session["title"] or "(sem título)"
+        print(
+            f"{session['id']}  {title}  {session['directory']}  "
+            f"{_format_millis(session['updated'])}"
+        )
+
+
+def projects_for(alias):
+    payload = _remote_json(alias, "/api/project?archived=false")
+    if not isinstance(payload, list):
+        raise PortalError("remote_error", "resposta inválida de /api/project.")
+    projects = []
+    for item in payload:
+        if not isinstance(item, dict) or item.get("id") == "global":
+            continue
+        name = item.get("name")
+        canonical = item.get("canonical")
+        active = _nested_dict(item, "time").get("active")
+        projects.append(
+            {
+                "id": item.get("id") if isinstance(item.get("id"), str) else "",
+                "name": name if isinstance(name, str) else None,
+                "canonical": canonical if isinstance(canonical, str) else "",
+                "active": active if isinstance(active, (int, float)) else 0,
+            }
+        )
+    projects.sort(key=lambda project: project["active"], reverse=True)
+    return projects
+
+
+def _print_projects(projects, json_mode):
+    if json_mode:
+        print(json.dumps({"ok": True, "projects": projects}, ensure_ascii=False))
+        return
+    if not projects:
+        print("nenhum projeto recente no host.")
+        return
+    for project in projects[:5]:
+        if project["name"]:
+            print(f"{project['name']}  {project['canonical']}")
+        else:
+            print(project["canonical"])
+
+
+def _resolve_host_path(base, path):
+    if is_absolute_host_path(path):
+        return _normalize_path(path)
+    return join_path(base, path)
+
+
+def _last_path_component(path):
+    parts = [part for part in re.split(r"[\\/]", path) if part]
+    return parts[-1] if parts else path
+
+
+def _browse_location(payload):
+    if not isinstance(payload, dict):
+        raise PortalError("remote_error", "resposta inválida de /api/fs/list.")
+    directory = _nested_dict(payload, "location").get("directory")
+    if not isinstance(directory, str) or not directory:
+        raise PortalError(
+            "remote_error", "resposta de /api/fs/list sem location.directory."
+        )
+    return directory
+
+
+def browse(alias, path=None):
+    if path is not None:
+        if not isinstance(path, str) or not path or "\x00" in path:
+            raise PortalError("invalid_usage", "caminho inválido.")
+        if path.startswith("~"):
+            raise PortalError(
+                "invalid_usage",
+                "caminho não expande `~`; use caminho absoluto ou relativo ao host.",
+            )
+    payload = None
+    if path is not None and is_absolute_host_path(path):
+        current = _normalize_path(path)
+    else:
+        payload = _remote_json(alias, "/api/fs/list")
+        directory = _browse_location(payload)
+        current = (
+            _normalize_path(directory)
+            if path is None
+            else _resolve_host_path(directory, path)
+        )
+    if payload is None or path is not None:
+        payload = _remote_json(
+            alias, "/api/fs/list?" + urlencode({"path": current})
+        )
+    directory = _browse_location(payload)
+    data = payload.get("data")
+    if not isinstance(data, list):
+        raise PortalError("remote_error", "resposta inválida em /api/fs/list.")
+    entries = []
+    for item in data:
+        if not isinstance(item, dict) or item.get("type") != "directory":
+            continue
+        entry_path = item.get("path")
+        if not isinstance(entry_path, str) or not entry_path:
+            continue
+        resolved = _resolve_host_path(directory, entry_path)
+        entries.append(
+            {
+                "name": _last_path_component(resolved),
+                "path": resolved,
+                "type": "directory",
+            }
+        )
+    parent = parent_path(current)
+    return {
+        "path": current,
+        "parent": None if parent == current else parent,
+        "entries": entries,
+    }
+
+
+def _print_browse(result, json_mode):
+    if json_mode:
+        print(json.dumps({"ok": True, **result}, ensure_ascii=False))
+        return
+    print(result["path"])
+    if result["parent"] is not None:
+        print(f"..  {result['parent']}")
+    if not result["entries"]:
+        print("(nenhum diretório)")
+        return
+    for index, entry in enumerate(result["entries"], 1):
+        print(f"{index}. {entry['name']}  {entry['path']}")
+
+
+def _cmd_list(args, json_mode):
+    if args:
+        raise PortalError("invalid_usage", _LIST_USAGE)
+    _print_list(list_instances(), json_mode)
+    return 0
+
+
+def _parse_pair_args(args):
+    alias = None
+    url = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--url":
+            index += 1
+            if index >= len(args) or url is not None:
+                raise PortalError("invalid_usage", _PAIR_USAGE)
+            url = args[index]
+        elif arg.startswith("-"):
+            raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
+        elif alias is None:
+            alias = arg
+        else:
+            raise PortalError("invalid_usage", _PAIR_USAGE)
+        index += 1
+    if alias is None:
+        raise PortalError("invalid_usage", _PAIR_USAGE)
+    return alias, url
+
+
+def _cmd_pair(args, json_mode):
+    alias, url = _parse_pair_args(args)
+    text = sys.stdin.read()
+    if url is None:
+        entry = pair_link(alias, text)
+    else:
+        entry = pair_url(alias, url, text)
+    _print_pair(entry, json_mode)
+    return 0
+
+
+def _parse_sessions_args(args):
+    alias = None
+    limit = _SESSIONS_DEFAULT_LIMIT
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--limit":
+            index += 1
+            if index >= len(args):
+                raise PortalError("invalid_usage", _SESSIONS_USAGE)
+            raw = args[index]
+            try:
+                limit = int(raw, 10)
+            except (TypeError, ValueError):
+                raise PortalError(
+                    "invalid_usage", "limit deve ser um inteiro."
+                ) from None
+        elif arg.startswith("-"):
+            raise PortalError("invalid_usage", f"flag desconhecida: `{arg}`.")
+        elif alias is None:
+            alias = arg
+        else:
+            raise PortalError("invalid_usage", _SESSIONS_USAGE)
+        index += 1
+    if alias is None:
+        raise PortalError("invalid_usage", _SESSIONS_USAGE)
+    return alias, limit
+
+
+def _cmd_sessions(args, json_mode):
+    alias, limit = _parse_sessions_args(args)
+    _print_sessions(sessions_for(alias, limit), json_mode)
+    return 0
+
+
+def _cmd_projects(args, json_mode):
+    if len(args) != 1 or args[0].startswith("-"):
+        raise PortalError("invalid_usage", _PROJECTS_USAGE)
+    _print_projects(projects_for(args[0]), json_mode)
+    return 0
+
+
+def _cmd_browse(args, json_mode):
+    if not args or len(args) > 2 or args[0].startswith("-"):
+        raise PortalError("invalid_usage", _BROWSE_USAGE)
+    path = args[1] if len(args) == 2 else None
+    _print_browse(browse(args[0], path), json_mode)
+    return 0
+
+
+def _report_error(error, json_mode):
+    if json_mode:
+        payload = {
+            "ok": False,
+            "error": {"kind": error.kind, "message": error.message},
+        }
+        if error.status is not None:
+            payload["error"]["status"] = error.status
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(f"erro: {error.message}", file=sys.stderr)
+    return _EXIT_CODES.get(error.kind, 4)
+
+
 def main(argv=None):
-    args = list(sys.argv[1:] if argv is None else argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    json_mode = False
+    args = []
+    for arg in raw:
+        if arg == "--json":
+            json_mode = True
+        else:
+            args.append(arg)
     if args == ["--version"]:
         print(f"oc-portal {VERSION}")
         return 0
-    print(USAGE, file=sys.stderr)
-    return 2
+    if args and args[0] in ("--help", "-h"):
+        print(USAGE)
+        return 0
+    if not args:
+        print(USAGE, file=sys.stderr)
+        return 2
+    command, rest = args[0], args[1:]
+    try:
+        if command == "list":
+            return _cmd_list(rest, json_mode)
+        if command == "pair":
+            return _cmd_pair(rest, json_mode)
+        if command == "sessions":
+            return _cmd_sessions(rest, json_mode)
+        if command == "projects":
+            return _cmd_projects(rest, json_mode)
+        if command == "browse":
+            return _cmd_browse(rest, json_mode)
+        raise PortalError("invalid_usage", f"subcomando desconhecido: `{command}`.")
+    except PortalError as error:
+        return _report_error(error, json_mode)
+    except OSError:
+        return _report_error(
+            PortalError("internal_error", "falha de I/O no estado local."),
+            json_mode,
+        )
 
 
 if __name__ == "__main__":
