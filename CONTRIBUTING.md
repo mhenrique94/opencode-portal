@@ -22,7 +22,7 @@ Obrigado pelo interesse em contribuir! Issues e pull requests são bem-vindos.
 # compila o script e os testes
 python3 -m compileall bin/oc-portal tests
 
-# suíte completa (390 testes; ~2,5 min localmente)
+# suíte completa (409 testes; ~2,5 min localmente)
 python3 -m unittest discover -s tests
 
 # um arquivo isolado (exemplo)
